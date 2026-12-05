@@ -8,6 +8,16 @@ const USUARIOS_AUTORIZADOS = (process.env.TELEGRAM_ALLOWED_USERS || '')
   .map(id => parseInt(id.trim(), 10))
   .filter(id => !isNaN(id));
 
+const normalizeFechaForDb = (fecha) => {
+  if (!fecha || typeof fecha !== 'string') return fecha || null;
+  const trimmed = fecha.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const dt = new Date(`${trimmed}T12:00:00-03:00`);
+    return !isNaN(dt.getTime()) ? dt.toISOString() : trimmed;
+  }
+  return trimmed;
+};
+
 router.get('/', async (req, res) => {
   try {
     const { month, year } = req.query;
@@ -15,7 +25,8 @@ router.get('/', async (req, res) => {
     const params = [];
     
     if (month && year) {
-      query += ' WHERE extract(month from fecha) = $1 AND extract(year from fecha) = $2';
+      query += ` WHERE extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
+                 AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2`;
       params.push(month, year);
     }
     
@@ -38,8 +49,8 @@ router.get('/export/csv', async (req, res) => {
     const result = await pool.query(`
       SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
       FROM gastos
-      WHERE extract(month from fecha) = $1
-      AND extract(year from fecha) = $2
+      WHERE extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
+      AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
       ORDER BY fecha ASC;
     `, [month, year]);
 
@@ -124,15 +135,17 @@ router.post('/', async (req, res) => {
       return res.status(201).json({ success: true, message: 'Compra agregada a Pendientes', cuotas: c });
     }
 
+    const fechaNorm = normalizeFechaForDb(fecha);
+
     let query;
     let params;
-    if (fecha) {
+    if (fechaNorm) {
       query = `
         INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, ($7::timestamptz AT TIME ZONE 'UTC'))
         RETURNING *;
       `;
-      params = [cid, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fecha];
+      params = [cid, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fechaNorm];
     } else {
       query = `
         INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago)
@@ -159,17 +172,18 @@ router.put('/:id', async (req, res) => {
     const { id } = req.params;
     const { monto, descripcion, categoria, subcategoria, metodo_pago, fecha } = req.body;
     const m_pago = metodo_pago || 'Debito_Efectivo';
+    const fechaNorm = normalizeFechaForDb(fecha);
     
     let query;
     let params;
-    if (fecha) {
+    if (fechaNorm) {
       query = `
         UPDATE gastos
-        SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, fecha = $6
+        SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, fecha = ($6::timestamptz AT TIME ZONE 'UTC')
         WHERE id = $7
         RETURNING *;
       `;
-      params = [monto, descripcion, categoria, subcategoria, m_pago, fecha, id];
+      params = [monto, descripcion, categoria, subcategoria, m_pago, fechaNorm, id];
     } else {
       query = `
         UPDATE gastos

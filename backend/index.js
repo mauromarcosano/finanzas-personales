@@ -623,8 +623,8 @@ const enviarCSVGastosPorTelegram = async (chatId, mes, anio) => {
     SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
     FROM gastos
     WHERE chat_id = $1
-    AND extract(month from fecha) = $2
-    AND extract(year from fecha) = $3
+    AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+    AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3
     ORDER BY fecha ASC;
   `;
   const result = await pool.query(query, [chatId, mes, anio]);
@@ -849,8 +849,8 @@ bot.on('message', async (msg) => {
         SELECT categoria, SUM(monto) as total
         FROM gastos
         WHERE chat_id = $1
-        AND extract(month from fecha) = extract(month from CURRENT_DATE)
-        AND extract(year from fecha) = extract(year from CURRENT_DATE)
+        AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(month from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
+        AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(year from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
         GROUP BY categoria
         ORDER BY total DESC;
       `;
@@ -922,7 +922,7 @@ bot.on('message', async (msg) => {
         SELECT categoria, SUM(monto) as total
         FROM gastos
         WHERE chat_id = $1
-        AND (fecha AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+        AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
         GROUP BY categoria
         ORDER BY total DESC;
       `;
@@ -1085,11 +1085,14 @@ bot.on('message', async (msg) => {
         const cat = item.categoria || 'Otros';
         const sub = item.subcategoria || 'Otros';
         const metodo = item.metodo_pago || 'Debito_Efectivo';
-        const f = item.fecha || null;
+        const fRaw = item.fecha || null;
+        const f = (fRaw && /^\d{4}-\d{2}-\d{2}$/.test(String(fRaw).trim()))
+          ? new Date(`${String(fRaw).trim()}T12:00:00-03:00`).toISOString()
+          : fRaw;
 
         const q = `
           INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-          VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamp, CURRENT_TIMESTAMP))
+          VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
           RETURNING *;
         `;
         const resIns = await pool.query(q, [chatId, montoNum, desc, cat, sub, metodo, f]);
@@ -1127,16 +1130,21 @@ bot.on('message', async (msg) => {
     const subcategoria = item.subcategoria || 'Otros';
     const metodo_pago = item.metodo_pago || 'Debito_Efectivo';
     const cuotas = parseInt(item.cuotas) || 1;
-    const fechaVal = item.fecha || null;
+    const fechaRaw = item.fecha || null;
+    const fechaVal = (fechaRaw && /^\d{4}-\d{2}-\d{2}$/.test(String(fechaRaw).trim()))
+      ? new Date(`${String(fechaRaw).trim()}T12:00:00-03:00`).toISOString()
+      : fechaRaw;
 
     const emojiCat = getCategoryEmoji(categoria);
     const catLimpia = categoria.replace(/_/g, ' ');
     const subLimpia = subcategoria.replace(/_/g, ' ');
 
     let fechaTexto = '';
-    if (fechaVal) {
-      const [y, m, d] = fechaVal.split('-');
-      fechaTexto = `\n📅 <b>Fecha:</b> ${d}/${m}/${y}`;
+    if (fechaRaw) {
+      const [y, m, d] = String(fechaRaw).slice(0, 10).split('-');
+      if (y && m && d) {
+        fechaTexto = `\n📅 <b>Fecha:</b> ${d}/${m}/${y}`;
+      }
     }
 
     // Si es con Tarjeta de Crédito en cuotas
@@ -1154,7 +1162,7 @@ bot.on('message', async (msg) => {
 
       const queryCompra = `
         INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamp, CURRENT_TIMESTAMP)) RETURNING id;
+        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP)) RETURNING id;
       `;
       const resultCompra = await pool.query(queryCompra, [chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal]);
       const compraId = resultCompra.rows[0].id;
@@ -1184,7 +1192,7 @@ bot.on('message', async (msg) => {
     // Compra común (Débito/Efectivo o 1 cuota)
     const query = `
       INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-      VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamp, CURRENT_TIMESTAMP))
+      VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
       RETURNING *;
     `;
     const values = [chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal];
@@ -1226,7 +1234,7 @@ const enviarRecordatorioTelegram = async (targetChatId, isTest = false) => {
       SELECT COALESCE(SUM(monto), 0) as total, COUNT(id) as cantidad
       FROM gastos
       WHERE chat_id = $1 
-      AND (fecha AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
+      AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
     `, [targetChatId]);
 
     const totalHoy = parseFloat(todayRes.rows[0].total || 0);
@@ -1350,7 +1358,7 @@ bot.on('callback_query', async (query) => {
       const result = await pool.query(`
         SELECT descripcion, monto, categoria, metodo_pago
         FROM gastos
-        WHERE chat_id = $1 AND (fecha AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+        WHERE chat_id = $1 AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
         ORDER BY fecha DESC;
       `, [chatId]);
 

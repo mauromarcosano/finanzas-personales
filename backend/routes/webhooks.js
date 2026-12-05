@@ -69,7 +69,7 @@ const shouldIgnoreUalaText = (text) => {
     return { ignore: true, reason: 'Pago rechazado o fallido' };
   }
 
-  const outgoingExpenseRegex = /\b(pagaste|compra aprobada|realizaste un pago|hiciste un pago|pago exitoso|pago aprobado|transferiste|realizaste una transferencia|hiciste una transferencia|enviaste una transferencia|transferencia enviada|consumo aprobado|comprobante de pago|comprobante de transferencia|debitamos)\b/;
+  const outgoingExpenseRegex = /\b(pagaste|compra aprobada|realizaste un pago|hiciste un pago|pago exitoso|pago aprobado|transferiste|realizaste una transferencia|hiciste una transferencia|enviaste una transferencia|transferencia enviada|transferencia realizada|consumo aprobado|comprobante de pago|comprobante de transferencia|debitamos)\b/;
   const isOutgoing = outgoingExpenseRegex.test(head);
 
   const otherIncomeRegex = /\b(acreditamos|acreditacion|devolucion|reintegro|cashback|rendimiento|rendimientos|ganaste|rescate|plazo fijo|inversion acreditada|fci)\b/;
@@ -216,15 +216,18 @@ const fallbackUalaParse = (rawText, explicitAmount, explicitMerchant) => {
 
   if (!monto) return null;
 
-  const es_transferencia = /\b(transferiste|transferencia enviada|enviaste|destinatario|realizaste una transferencia|hiciste una transferencia|comprobante de transferencia)\b/i.test(rawText || '');
+  const es_transferencia = /\b(transferiste|transferencia enviada|transferencia realizada|enviaste|destinatario|realizaste una transferencia|hiciste una transferencia|comprobante de transferencia)\b/i.test(rawText || '');
 
   let descripcion = cleanMerchantDescription(explicitMerchant);
   if (!descripcion && rawText) {
-    const merchantMatch = rawText.match(
-      /(?:en|a|para:|comercio:?|destinatario:?|titular:?)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en\s+\d+\s+cuotas|usando|desde|via|\$)|[.,;\n]|$)/i
+    const labeledMatch = rawText.match(
+      /\b(?:destinatario|comercio|titular|para)\s*:?\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en\s+\d+\s+cuotas|usando|desde|via|cbu|cvu|alias|cuit|cuil|id\.?\s*op|fecha|monto|motivo|referencia|saludos|\$)|[.,;\n]|$)/i
     );
-    if (merchantMatch) {
-      descripcion = cleanMerchantDescription(merchantMatch[1]);
+    const prepMatch = labeledMatch || rawText.match(
+      /\b(?:en|a)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en\s+\d+\s+cuotas|usando|desde|via|cbu|cvu|alias|cuit|cuil|id\.?\s*op|fecha|monto|motivo|referencia|saludos|\$)|[.,;\n]|$)/i
+    );
+    if (prepMatch) {
+      descripcion = cleanMerchantDescription(prepMatch[1]);
     }
   }
   if (!descripcion) {
@@ -326,14 +329,44 @@ const normalizePayload = (body) => {
 const normalizeDateInput = (val) => {
   if (!val || typeof val !== 'string') return null;
   const trimmed = val.trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const dt = new Date(`${trimmed}T12:00:00-03:00`);
+    return !isNaN(dt.getTime()) ? dt.toISOString() : null;
   }
   const parsed = new Date(trimmed);
   if (!isNaN(parsed.getTime())) {
     return parsed.toISOString();
   }
   return null;
+};
+
+/**
+ * Parses Argentine DD-MM-YYYY (with optional HH:mm hs) from Ualá emails/notifications
+ * in America/Argentina/Buenos_Aires (-03:00) and converts to UTC ISO string.
+ */
+const parseUalaDateToUtcIso = (rawText, fallbackTimestamp) => {
+  if (rawText && typeof rawText === 'string') {
+    const match = rawText.match(
+      /\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*hs?)?)?\b/i
+    );
+    if (match) {
+      const day = parseInt(match[1], 10);
+      const month = parseInt(match[2], 10);
+      const year = parseInt(match[3], 10);
+      if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+        const dd = String(day).padStart(2, '0');
+        const mm = String(month).padStart(2, '0');
+        const hh = match[4] !== undefined ? String(parseInt(match[4], 10)).padStart(2, '0') : '12';
+        const min = match[5] !== undefined ? String(parseInt(match[5], 10)).padStart(2, '0') : '00';
+        const ss = match[6] !== undefined ? String(parseInt(match[6], 10)).padStart(2, '0') : '00';
+        const dt = new Date(`${year}-${mm}-${dd}T${hh}:${min}:${ss}-03:00`);
+        if (!isNaN(dt.getTime())) {
+          return dt.toISOString();
+        }
+      }
+    }
+  }
+  return normalizeDateInput(fallbackTimestamp);
 };
 
 const parseWithGemini = async (rawText) => {
@@ -351,7 +384,7 @@ REGLAS:
 5. "metodo_pago": "Debito_Efectivo" para tarjeta prepaga Ualá, QR o transferencia saliente; "Tarjeta_Credito" SOLO si menciona tarjeta de crédito o cuotas.
 6. "cuotas": entero (1 si es 1 pago o no aplica).
 7. "monto_tipo": "total" o "por_cuota".
-8. "fecha": "YYYY-MM-DD" si se menciona una fecha explícita distinta a hoy, o null.
+8. "fecha": "YYYY-MM-DD" si se menciona una fecha explícita distinta a hoy (atención: en Argentina las fechas son SIEMPRE DD-MM-YYYY, ej. "04-12-2026" es 4 de diciembre = "2026-12-04", NUNCA abril), o null.
 9. "es_transferencia": true si es una transferencia bancaria o de billetera enviada a una persona/cuenta, false en caso contrario.
 
 Formato exacto:
@@ -440,7 +473,7 @@ router.post('/uala', async (req, res) => {
     const metodo_pago = (parsed.metodo_pago === 'Tarjeta_Credito' || cuotas > 1)
       ? 'Tarjeta_Credito'
       : 'Debito_Efectivo';
-    const fechaVal = normalizeDateInput(parsed.fecha) || normalizeDateInput(fecha);
+    const fechaVal = parseUalaDateToUtcIso(rawText, fecha) || normalizeDateInput(parsed.fecha);
 
     const eventHash = buildEventHash({
       source,
@@ -474,9 +507,21 @@ router.post('/uala', async (req, res) => {
 
       let fechaTexto = '';
       if (fechaVal) {
-        const [y, m, d] = String(fechaVal).slice(0, 10).split('-');
-        if (y && m && d) {
-          fechaTexto = `\n📅 <b>Fecha:</b> ${d}/${m}/${y}`;
+        const dt = new Date(fechaVal);
+        if (!isNaN(dt.getTime())) {
+          const fStr = dt.toLocaleDateString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric'
+          });
+          const hStr = dt.toLocaleTimeString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          });
+          fechaTexto = `\n📅 <b>Fecha:</b> ${fStr} ${hStr} hs`;
         }
       }
 
@@ -493,7 +538,7 @@ router.post('/uala', async (req, res) => {
 
         const compraRes = await deps.pool.query(
           `INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamp, CURRENT_TIMESTAMP))
+           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
            RETURNING id;`,
           [chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal]
         );
@@ -527,7 +572,7 @@ router.post('/uala', async (req, res) => {
 
       const gastoRes = await deps.pool.query(
         `INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamp, CURRENT_TIMESTAMP))
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
          RETURNING *;`,
         [chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal]
       );
@@ -588,5 +633,6 @@ module.exports = {
   parseArgentineAmount,
   fallbackUalaParse,
   buildEventHash,
-  classifyExpenseCategory
+  classifyExpenseCategory,
+  parseUalaDateToUtcIso
 };
