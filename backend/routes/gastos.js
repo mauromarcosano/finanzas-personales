@@ -29,6 +29,44 @@ router.get('/', async (req, res) => {
   }
 });
 
+router.get('/export/csv', async (req, res) => {
+  try {
+    const now = new Date();
+    const month = parseInt(req.query.month, 10) || (now.getMonth() + 1);
+    const year = parseInt(req.query.year, 10) || now.getFullYear();
+
+    const result = await pool.query(`
+      SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
+      FROM gastos
+      WHERE extract(month from fecha) = $1
+      AND extract(year from fecha) = $2
+      ORDER BY fecha ASC;
+    `, [month, year]);
+
+    let csv = '\uFEFFFecha;Hora;Descripción;Categoría;Subcategoría;Método de Pago;Monto;Moneda\n';
+    result.rows.forEach(row => {
+      const f = new Date(row.fecha);
+      const fechaStr = f.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
+      const horaStr = f.toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit' });
+      const desc = `"${(row.descripcion || '').replace(/"/g, '""')}"`;
+      const cat = `"${(row.categoria || '').replace(/_/g, ' ')}"`;
+      const sub = `"${(row.subcategoria || '').replace(/_/g, ' ')}"`;
+      const metodo = `"${(row.metodo_pago || 'Debito_Efectivo').replace(/_/g, ' ')}"`;
+      const montoStr = parseFloat(row.monto || 0).toFixed(2).replace('.', ',');
+      const moneda = row.moneda || 'ARS';
+
+      csv += `${fechaStr};${horaStr};${desc};${cat};${sub};${metodo};${montoStr};${moneda}\n`;
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="gastos_${month}_${year}.csv"`);
+    res.send(csv);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al exportar gastos en CSV' });
+  }
+});
+
 router.post('/', async (req, res) => {
   try {
     const { monto, descripcion, categoria, subcategoria, metodo_pago, cuotas, cuota_actual, chat_id, fecha } = req.body;

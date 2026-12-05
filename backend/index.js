@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const TelegramBot = require('node-telegram-bot-api');
 const { Pool } = require('pg');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
@@ -152,18 +153,48 @@ const initDB = async () => {
       await pool.query(`ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS monto_usd DECIMAL(10,2);`);
     } catch(e) {}
 
-    console.log('✅ Base de datos inicializada: tablas "gastos", "compras_tarjeta", "cuotas_tarjeta" y "recordatorio_config" listas.');
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS webhook_events (
+        id SERIAL PRIMARY KEY,
+        event_hash VARCHAR(128) UNIQUE NOT NULL,
+        source VARCHAR(50) NOT NULL,
+        raw_text TEXT,
+        gasto_id INTEGER REFERENCES gastos(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    dbReady = true;
+    console.log('✅ Base de datos inicializada: tablas "gastos", "compras_tarjeta", "cuotas_tarjeta", "recordatorio_config" y "webhook_events" listas.');
   } catch (error) {
+    dbReady = false;
     console.error('❌ Error al inicializar la base de datos:', error);
+    throw error;
   }
 };
-initDB();
+
+let dbReady = false;
+let initDbPromise = null;
+
+const ensureDBReady = async () => {
+  if (dbReady) return true;
+  if (!initDbPromise) {
+    initDbPromise = initDB().finally(() => {
+      initDbPromise = null;
+    });
+  }
+  await initDbPromise;
+  return dbReady;
+};
+
+ensureDBReady().catch(() => {});
 
 // --- 🌐 API EXPRESS (BACKEND PARA TU WEB) ---
 const app = express();
 app.use(cors()); // Fundamental para el dashboard Angular
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ limit: '25mb', extended: true }));
+app.use(express.text({ type: 'text/plain', limit: '2mb' }));
 // Rutas principales
 const gastosRouter = require('./routes/gastos');
 const cuotasRouter = require('./routes/cuotas');
@@ -173,17 +204,57 @@ const aiRouter = require('./routes/ai');
 const categoriasRouter = require('./routes/categorias');
 const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder } = require('./routes/recordatorio');
 const { router: authRouter, JWT_SECRET } = require('./routes/auth');
+const { router: webhooksRouter, setUalaDependencies } = require('./routes/webhooks');
 const jwt = require('jsonwebtoken');
 
 app.get('/', (req, res) => {
   res.json({ status: 'ok', message: 'API Finanzas Personales activa 🚀' });
 });
 
+app.get('/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    if (!dbReady) {
+      await ensureDBReady();
+    }
+    return res.status(200).json({
+      status: 'ok',
+      db: 'connected',
+      uptime: Math.round(process.uptime()),
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    return res.status(503).json({
+      status: 'degraded',
+      db: 'disconnected',
+      error: err.message,
+      uptime: Math.round(process.uptime()),
+      timestamp: new Date().toISOString()
+    });
+  }
+});
+
+const safeSecretMatch = (provided, expected) => {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const bufA = Buffer.from(provided, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
 // Middleware de autenticación global para /api/*
 app.use('/api', (req, res, next) => {
-  // Excluir rutas públicas: auth y webhook
-  if (req.path.startsWith('/auth') || req.path === '/telegram-webhook') {
+  // Excluir rutas públicas: auth, webhook de Telegram y webhooks externos (tienen su propia validación)
+  if (req.path.startsWith('/auth') || req.path === '/telegram-webhook' || req.path.startsWith('/webhooks/')) {
     return next();
+  }
+
+  // Permitir ejecución de recordatorio mediante CRON_SECRET opcional
+  if (req.path === '/recordatorio/ejecutar' && process.env.CRON_SECRET) {
+    const cronSecret = req.headers['x-cron-secret'] || (req.query && req.query.secret);
+    if (typeof cronSecret === 'string' && safeSecretMatch(cronSecret.trim(), process.env.CRON_SECRET.trim())) {
+      return next();
+    }
   }
 
   const authHeader = req.headers.authorization;
@@ -209,18 +280,21 @@ app.use('/api/suscripciones', suscripcionesRouter);
 app.use('/api/ai', aiRouter);
 app.use('/api/categorias', categoriasRouter);
 app.use('/api/recordatorio', recordatorioRouter);
+app.use('/api/webhooks', webhooksRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`✅ API escuchando en el puerto ${PORT} (Conectado con Dashboard Web)`);
 });
 
-// Inicializar WhatsApp Bot
-try {
-  const { initWhatsAppBot } = require('./whatsapp.service');
-  initWhatsAppBot();
-} catch (e) {
-  console.error('❌ Error al inicializar el bot de WhatsApp:', e);
+// Inicializar WhatsApp Bot únicamente si se habilita explícitamente
+if (process.env.ENABLE_WHATSAPP === 'true') {
+  try {
+    const { initWhatsAppBot } = require('./whatsapp.service');
+    initWhatsAppBot();
+  } catch (e) {
+    console.error('❌ Error al inicializar el bot de WhatsApp:', e);
+  }
 }
 
 // --- 🧠 INICIALIZAMOS LA IA DE GEMINI ---
@@ -329,10 +403,9 @@ OUTPUT ESPERADO: JSON puro sin markdown, sin \`\`\`, con formato:
 };
 
 const MODEL_CANDIDATES = [
-  'gemini-2.0-flash',
-  'gemini-1.5-flash',
-  'gemini-1.5-flash-8b',
-  'gemini-2.5-flash'
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash'
 ];
 
 // Parser local de respaldo de máxima velocidad y resiliencia ante límites de cuota
@@ -533,6 +606,63 @@ if (RENDER_URL) {
   });
 }
 
+// Helper para generar y enviar el archivo CSV de gastos mensuales por Telegram
+const enviarCSVGastosPorTelegram = async (chatId, mes, anio) => {
+  const query = `
+    SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
+    FROM gastos
+    WHERE chat_id = $1
+    AND extract(month from fecha) = $2
+    AND extract(year from fecha) = $3
+    ORDER BY fecha ASC;
+  `;
+  const result = await pool.query(query, [chatId, mes, anio]);
+
+  const fechaRef = new Date(anio, mes - 1, 1);
+  const nombreMes = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(fechaRef);
+  const mesCapitalizado = nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1);
+
+  if (result.rows.length === 0) {
+    return bot.sendMessage(chatId, `No tenés gastos registrados en <b>${mesCapitalizado} ${anio}</b> para exportar.`, { parse_mode: 'HTML' });
+  }
+
+  // BOM UTF-8 (\uFEFF) y separador ";" para compatibilidad directa con Excel en español
+  let csv = '\uFEFFFecha;Hora;Descripción;Categoría;Subcategoría;Método de Pago;Monto;Moneda\n';
+  let totalMes = 0;
+
+  result.rows.forEach(row => {
+    const f = new Date(row.fecha);
+    const fechaStr = f.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
+    const horaStr = f.toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit' });
+    const desc = `"${(row.descripcion || '').replace(/"/g, '""')}"`;
+    const cat = `"${(row.categoria || '').replace(/_/g, ' ')}"`;
+    const sub = `"${(row.subcategoria || '').replace(/_/g, ' ')}"`;
+    const metodo = `"${(row.metodo_pago || 'Debito_Efectivo').replace(/_/g, ' ')}"`;
+    const montoNum = parseFloat(row.monto || 0);
+    totalMes += montoNum;
+    const montoStr = montoNum.toFixed(2).replace('.', ',');
+    const moneda = row.moneda || 'ARS';
+
+    csv += `${fechaStr};${horaStr};${desc};${cat};${sub};${metodo};${montoStr};${moneda}\n`;
+  });
+
+  const buffer = Buffer.from(csv, 'utf-8');
+  const filename = `gastos_${mesCapitalizado.toLowerCase()}_${anio}.csv`;
+
+  return await bot.sendDocument(
+    chatId,
+    buffer,
+    {
+      caption: `📂 <b>Gastos de ${mesCapitalizado} ${anio}</b>\n• Registros: ${result.rows.length}\n• Total: $${totalMes.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      parse_mode: 'HTML'
+    },
+    {
+      filename,
+      contentType: 'text/csv'
+    }
+  );
+};
+
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text || '';
@@ -552,7 +682,36 @@ bot.on('message', async (msg) => {
   console.log(`📩 [Telegram] Mensaje de ${chatId}:`, text ? `"${text}"` : '[Nota de voz]');
 
   if (text.startsWith('/start')) {
-    return bot.sendMessage(chatId, '¡Hola! Soy tu bot de gastos. Escríbeme qué gastaste (ej: "Gasté 5000 en el kiosco") o mándame un audio, y lo guardaré limpio en tu base de datos.\n\nPuedes usar /resumen para ver tus métricas del mes.');
+    return bot.sendMessage(chatId, '¡Hola! Soy tu bot de gastos. Escríbeme qué gastaste (ej: "Gasté 5000 en el kiosco") o mándame un audio, y lo guardaré limpio en tu base de datos.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /hoy - Ver gastos del día\n• /deshacer - Borrar el último gasto', { parse_mode: 'HTML' });
+  }
+
+  if (text.startsWith('/exportar')) {
+    try {
+      const partes = text.trim().split(/\s+/);
+      let mes = new Date().getMonth() + 1;
+      let anio = new Date().getFullYear();
+
+      // Permite opcionalmente /exportar MM YYYY o /exportar MM/YYYY
+      if (partes.length >= 2) {
+        if (partes[1].includes('/') || partes[1].includes('-')) {
+          const [m, y] = partes[1].split(/[\/\-]/).map(Number);
+          if (m >= 1 && m <= 12) mes = m;
+          if (y >= 2000 && y <= 2100) anio = y;
+        } else {
+          const m = parseInt(partes[1], 10);
+          if (m >= 1 && m <= 12) mes = m;
+          if (partes[2]) {
+            const y = parseInt(partes[2], 10);
+            if (y >= 2000 && y <= 2100) anio = y;
+          }
+        }
+      }
+
+      return await enviarCSVGastosPorTelegram(chatId, mes, anio);
+    } catch (error) {
+      console.error('Error exportando gastos a CSV:', error);
+      return bot.sendMessage(chatId, '❌ Hubo un error al generar el archivo CSV de tus gastos.');
+    }
   }
 
   if (text.startsWith('/resumen')) {
@@ -589,8 +748,15 @@ bot.on('message', async (msg) => {
 
       mensaje += `\n💰 <b>Total gastado:</b> $${totalMes.toFixed(2)}`;
 
-      // Cambiamos a HTML
-      return bot.sendMessage(chatId, mensaje, { parse_mode: 'HTML' });
+      // Cambiamos a HTML y agregamos botón directo para descargar el CSV
+      return bot.sendMessage(chatId, mensaje, {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '📥 Exportar mes en CSV', callback_data: 'export_csv_actual' }]
+          ]
+        }
+      });
     } catch (error) {
       console.error('Error obteniendo el resumen:', error);
       return bot.sendMessage(chatId, 'Hubo un error al obtener tu resumen de gastos.');
@@ -975,6 +1141,17 @@ setTriggerReminder(async (forced = false) => {
   return { count: chatIds.length, hora, activo };
 });
 
+setUalaDependencies({
+  pool,
+  getGeminiModel,
+  modelCandidates: MODEL_CANDIDATES,
+  getCategoryEmoji,
+  appendGastoToSheets,
+  obtenerChatIdsNotificaciones,
+  getBot: () => bot,
+  ensureDBReady
+});
+
 // Respuestas a botones de Telegram (Inline Keyboard Callbacks)
 bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
@@ -1057,6 +1234,10 @@ bot.on('callback_query', async (query) => {
           parse_mode: 'HTML'
         });
       }
+    } else if (data === 'export_csv_actual') {
+      await bot.answerCallbackQuery(query.id, { text: 'Generando CSV...' });
+      const hoy = new Date();
+      await enviarCSVGastosPorTelegram(chatId, hoy.getMonth() + 1, hoy.getFullYear());
     }
   } catch (err) {
     console.error('Error procesando callback_query:', err);

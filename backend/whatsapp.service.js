@@ -600,7 +600,9 @@ const initWhatsAppBot = () => {
     }
   });
 
-  client.initialize();
+  client.initialize().catch(err => {
+    console.error('❌ Error al iniciar cliente WhatsApp:', err.message || err);
+  });
 };
 
 module.exports = { initWhatsAppBot };
