@@ -56,18 +56,29 @@ const shouldIgnoreUalaText = (text) => {
     return { ignore: true, reason: 'Texto vacío' };
   }
 
-  const incomeOrRefundRegex = /\b(recibiste|te transfirieron|acreditamos|acreditacion|cargaste saldo|carga de saldo|ingreso de dinero|te devolvimos|devolucion|reintegro|cashback|rendimiento|rendimientos|ganaste|rescate|plazo fijo|inversion acreditada|fci)\b/;
-  if (incomeOrRefundRegex.test(normalized)) {
-    return { ignore: true, reason: 'Ingreso, acreditación, devolución o rendimiento' };
+  // Analizamos encabezado y cuerpo inicial para evitar falsos positivos con legales/promos del footer
+  const head = normalized.slice(0, 450);
+
+  const explicitIncomingRegex = /\b(recibiste|te transfirieron|transferencia recibida|ingreso de dinero|cargaste saldo|carga de saldo|te devolvimos)\b/;
+  if (explicitIncomingRegex.test(head)) {
+    return { ignore: true, reason: 'Ingreso, acreditación o devolución' };
   }
 
   const declinedRegex = /\b(rechazada|rechazado|sin saldo|fondos insuficientes|no pudimos procesar|no se pudo procesar|cancelada|anulada|error en el pago|fallo el pago)\b/;
-  if (declinedRegex.test(normalized)) {
+  if (declinedRegex.test(head)) {
     return { ignore: true, reason: 'Pago rechazado o fallido' };
   }
 
+  const outgoingExpenseRegex = /\b(pagaste|compra aprobada|realizaste un pago|hiciste un pago|pago exitoso|pago aprobado|transferiste|realizaste una transferencia|hiciste una transferencia|enviaste una transferencia|transferencia enviada|consumo aprobado|comprobante de pago|comprobante de transferencia|debitamos)\b/;
+  const isOutgoing = outgoingExpenseRegex.test(head);
+
+  const otherIncomeRegex = /\b(acreditamos|acreditacion|devolucion|reintegro|cashback|rendimiento|rendimientos|ganaste|rescate|plazo fijo|inversion acreditada|fci)\b/;
+  if (otherIncomeRegex.test(head) && !isOutgoing) {
+    return { ignore: true, reason: 'Ingreso, acreditación, devolución o rendimiento' };
+  }
+
   const securityOrPromoRegex = /\b(codigo de verificacion|codigo de seguridad|clave de acceso|token de seguridad|iniciaste sesion|nuevo dispositivo|promocion|descuento exclusivo|aprovecha|cuota vence|tu resumen esta listo|vence tu resumen|vencimiento de tu resumen)\b/;
-  if (securityOrPromoRegex.test(normalized)) {
+  if (securityOrPromoRegex.test(head) && !isOutgoing) {
     return { ignore: true, reason: 'Mensaje de seguridad, promoción o recordatorio' };
   }
 
@@ -205,12 +216,12 @@ const fallbackUalaParse = (rawText, explicitAmount, explicitMerchant) => {
 
   if (!monto) return null;
 
-  const es_transferencia = /\b(transferiste|transferencia enviada|enviaste|destinatario)\b/i.test(rawText || '');
+  const es_transferencia = /\b(transferiste|transferencia enviada|enviaste|destinatario|realizaste una transferencia|hiciste una transferencia|comprobante de transferencia)\b/i.test(rawText || '');
 
   let descripcion = cleanMerchantDescription(explicitMerchant);
   if (!descripcion && rawText) {
     const merchantMatch = rawText.match(
-      /(?:en|a|comercio:?|destinatario:?)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en\s+\d+\s+cuotas|usando|desde|via|\$)|[.,;\n]|$)/i
+      /(?:en|a|para:|comercio:?|destinatario:?|titular:?)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en\s+\d+\s+cuotas|usando|desde|via|\$)|[.,;\n]|$)/i
     );
     if (merchantMatch) {
       descripcion = cleanMerchantDescription(merchantMatch[1]);
