@@ -160,12 +160,23 @@ const initDB = async () => {
         source VARCHAR(50) NOT NULL,
         raw_text TEXT,
         gasto_id INTEGER REFERENCES gastos(id) ON DELETE SET NULL,
+        telegram_message_id BIGINT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query(`ALTER TABLE webhook_events ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT;`);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS telegram_pending_edits (
+        chat_id BIGINT PRIMARY KEY,
+        gasto_id INTEGER REFERENCES gastos(id) ON DELETE CASCADE,
+        source_message_id BIGINT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
     `);
 
     dbReady = true;
-    console.log('✅ Base de datos inicializada: tablas "gastos", "compras_tarjeta", "cuotas_tarjeta", "recordatorio_config" y "webhook_events" listas.');
+    console.log('✅ Base de datos inicializada: tablas "gastos", "compras_tarjeta", "cuotas_tarjeta", "recordatorio_config", "webhook_events" y "telegram_pending_edits" listas.');
   } catch (error) {
     dbReady = false;
     console.error('❌ Error al inicializar la base de datos:', error);
@@ -204,7 +215,7 @@ const aiRouter = require('./routes/ai');
 const categoriasRouter = require('./routes/categorias');
 const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder } = require('./routes/recordatorio');
 const { router: authRouter, JWT_SECRET } = require('./routes/auth');
-const { router: webhooksRouter, setUalaDependencies } = require('./routes/webhooks');
+const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
 const jwt = require('jsonwebtoken');
 
 app.get('/', (req, res) => {
@@ -663,6 +674,123 @@ const enviarCSVGastosPorTelegram = async (chatId, mes, anio) => {
   );
 };
 
+// Helper para descargar nota de voz de Telegram como base64
+const downloadTelegramVoiceBase64 = async (fileId) => {
+  const fileLink = await bot.getFileLink(fileId);
+  const fetchFn = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default;
+  const response = await fetchFn(fileLink);
+  const arrayBuffer = await response.arrayBuffer();
+  return Buffer.from(arrayBuffer).toString('base64');
+};
+
+// Categoriza y limpia la descripción cuando el usuario aclara de qué fue un gasto o transferencia
+const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null) => {
+  const prompt = `El usuario está aclarando o editando un gasto ya registrado en su base de datos.
+Gasto actual: "${gastoActual.descripcion}" por $${parseFloat(gastoActual.monto || 0)}.
+Aclaración del usuario: ${textoUsuario ? `"${textoUsuario}"` : '(ver audio adjunto)'}.
+
+TU TAREA:
+Devolvé ÚNICAMENTE un JSON válido (sin markdown ni \`\`\`) con:
+- "descripcion": descripción corta, clara y prolija del gasto (2 a 5 palabras, primera letra en mayúscula, conservando contexto útil si había destinatario relevante).
+- "categoria": elegida estrictamente de tus categorías disponibles.
+- "subcategoria": elegida estrictamente de las subcategorías de esa categoría (o "Otros").
+
+Formato exacto:
+{"descripcion":"Asado con amigos","categoria":"Ocio_y_Relaciones","subcategoria":"Juntadas_Amigos"}`;
+
+  for (const modelName of MODEL_CANDIDATES) {
+    try {
+      const model = await getGeminiModel(modelName);
+      const input = voiceBase64
+        ? [{ inlineData: { mimeType: 'audio/ogg', data: voiceBase64 } }, { text: prompt }]
+        : prompt;
+      const result = await model.generateContent(input);
+      let jsonText = result.response.text();
+      jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(jsonText);
+      if (parsed && parsed.descripcion && parsed.categoria) {
+        return {
+          descripcion: String(parsed.descripcion).trim(),
+          categoria: String(parsed.categoria).trim(),
+          subcategoria: String(parsed.subcategoria || 'Otros').trim()
+        };
+      }
+    } catch (err) {
+      console.warn(`[Edición Gasto] Modelo ${modelName} falló:`, err.message);
+    }
+  }
+
+  if (textoUsuario && textoUsuario.trim()) {
+    const cleanDesc = textoUsuario.trim();
+    const descripcion = cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1);
+    const { categoria, subcategoria } = classifyExpenseCategory(cleanDesc);
+    return { descripcion, categoria, subcategoria };
+  }
+
+  return null;
+};
+
+const actualizarTarjetaOriginalTelegram = async (chatId, sourceMessageId, gastoActualizado) => {
+  if (!sourceMessageId) return;
+  const montoNum = parseFloat(gastoActualizado.monto || 0);
+  const emojiCat = getCategoryEmoji(gastoActualizado.categoria);
+  const catLimpia = (gastoActualizado.categoria || 'Otros').replace(/_/g, ' ');
+  const subLimpia = (gastoActualizado.subcategoria || 'Otros').replace(/_/g, ' ');
+  const iconoPago = gastoActualizado.metodo_pago === 'Tarjeta_Credito'
+    ? '💳 Tarjeta de Crédito (1 pago)'
+    : '💵 Débito / Efectivo';
+
+  const cardText = `✅ <b>Gasto actualizado</b>\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${gastoActualizado.descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}`;
+
+  await bot.editMessageText(cardText, {
+    chat_id: chatId,
+    message_id: sourceMessageId,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '✏️ Editar / Categorizar', callback_data: `edit_gasto_${gastoActualizado.id}` },
+        { text: '🗑️ Deshacer', callback_data: `undo_gasto_${gastoActualizado.id}` }
+      ]]
+    }
+  }).catch(() => {});
+};
+
+const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceBase64, sourceMessageId) => {
+  const existingRes = await pool.query('SELECT * FROM gastos WHERE id = $1 AND chat_id = $2;', [gastoId, chatId]);
+  if (existingRes.rows.length === 0) {
+    await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
+    return bot.sendMessage(chatId, '⚠️ Ese gasto ya no existe o fue eliminado.');
+  }
+
+  const gastoActual = existingRes.rows[0];
+  bot.sendChatAction(chatId, 'typing');
+
+  const categorizado = await categorizarDetalleConIA(textoUsuario, gastoActual, voiceBase64);
+  if (!categorizado) {
+    return bot.sendMessage(chatId, '🤔 No pude entender el detalle. Escribime en texto de qué fue el gasto (ej: <code>Asado con amigos</code>).', { parse_mode: 'HTML' });
+  }
+
+  const updateRes = await pool.query(
+    `UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3 WHERE id = $4 AND chat_id = $5 RETURNING *;`,
+    [categorizado.descripcion, categorizado.categoria, categorizado.subcategoria, gastoId, chatId]
+  );
+  const gastoActualizado = updateRes.rows[0];
+
+  await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
+  await actualizarTarjetaOriginalTelegram(chatId, sourceMessageId, gastoActualizado);
+
+  const emojiCat = getCategoryEmoji(gastoActualizado.categoria);
+  const catLimpia = gastoActualizado.categoria.replace(/_/g, ' ');
+  const subLimpia = (gastoActualizado.subcategoria || 'Otros').replace(/_/g, ' ');
+  const montoNum = parseFloat(gastoActualizado.monto || 0);
+
+  return bot.sendMessage(
+    chatId,
+    `✅ <b>Gasto categorizado</b>\n📝 <b>Detalle:</b> ${gastoActualizado.descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`,
+    { parse_mode: 'HTML' }
+  );
+};
+
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text || '';
@@ -823,6 +951,56 @@ bot.on('message', async (msg) => {
     }
   }
 
+  if (text.startsWith('/cancelar')) {
+    await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]).catch(() => {});
+    return bot.sendMessage(chatId, '✖️ Edición cancelada.');
+  }
+
+  // --- EDICIÓN / CATEGORIZACIÓN DE GASTO EXISTENTE (Reply al mensaje o botón "Editar / Categorizar") ---
+  if (!text.startsWith('/')) {
+    try {
+      let targetEdit = null;
+
+      if (msg.reply_to_message && msg.reply_to_message.message_id) {
+        const replyRes = await pool.query(
+          'SELECT gasto_id FROM webhook_events WHERE telegram_message_id = $1 AND gasto_id IS NOT NULL LIMIT 1;',
+          [msg.reply_to_message.message_id]
+        );
+        if (replyRes.rows.length > 0) {
+          targetEdit = {
+            gasto_id: replyRes.rows[0].gasto_id,
+            source_message_id: msg.reply_to_message.message_id
+          };
+        }
+      }
+
+      if (!targetEdit) {
+        const pendingRes = await pool.query(
+          `SELECT gasto_id, source_message_id
+           FROM telegram_pending_edits
+           WHERE chat_id = $1 AND updated_at > NOW() - INTERVAL '30 minutes'
+           LIMIT 1;`,
+          [chatId]
+        );
+        if (pendingRes.rows.length > 0) {
+          targetEdit = pendingRes.rows[0];
+        }
+      }
+
+      if (targetEdit) {
+        let voiceBase64 = null;
+        if (voice) {
+          bot.sendMessage(chatId, '🎙️ Procesando aclaración por audio...');
+          voiceBase64 = await downloadTelegramVoiceBase64(voice.file_id);
+        }
+        return await aplicarEdicionGastoTelegram(chatId, targetEdit.gasto_id, text, voiceBase64, targetEdit.source_message_id);
+      }
+    } catch (editErr) {
+      console.error('Error aplicando edición de gasto:', editErr);
+      return bot.sendMessage(chatId, '❌ Hubo un error al actualizar el gasto.');
+    }
+  }
+
   // --- LÓGICA DE REGISTRO DE GASTOS ---
   try {
     bot.sendChatAction(chatId, 'typing');
@@ -831,13 +1009,7 @@ bot.on('message', async (msg) => {
 
     if (voice) {
       bot.sendMessage(chatId, '🎙️ Procesando audio...');
-      const fileId = voice.file_id;
-      const fileLink = await bot.getFileLink(fileId);
-
-      const fetchFn = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default;
-      const response = await fetchFn(fileLink);
-      const arrayBuffer = await response.arrayBuffer();
-      const base64Audio = Buffer.from(arrayBuffer).toString('base64');
+      const base64Audio = await downloadTelegramVoiceBase64(voice.file_id);
 
       for (const modelName of MODEL_CANDIDATES) {
         try {
@@ -1027,9 +1199,10 @@ bot.on('message', async (msg) => {
     await bot.sendMessage(chatId, replyMsg, {
       parse_mode: 'HTML',
       reply_markup: {
-        inline_keyboard: [
-          [{ text: '🗑️ Deshacer gasto', callback_data: `undo_gasto_${nuevoGasto.id}` }]
-        ]
+        inline_keyboard: [[
+          { text: '✏️ Editar / Categorizar', callback_data: `edit_gasto_${nuevoGasto.id}` },
+          { text: '🗑️ Deshacer', callback_data: `undo_gasto_${nuevoGasto.id}` }
+        ]]
       }
     });
   } catch (error) {
@@ -1234,6 +1407,103 @@ bot.on('callback_query', async (query) => {
           parse_mode: 'HTML'
         });
       }
+    } else if (data.startsWith('edit_gasto_')) {
+      const gastoId = parseInt(data.replace('edit_gasto_', ''), 10);
+      const gRes = await pool.query('SELECT id, descripcion, monto FROM gastos WHERE id = $1 AND chat_id = $2;', [gastoId, chatId]);
+      if (gRes.rows.length === 0) {
+        return bot.answerCallbackQuery(query.id, { text: 'El gasto ya no existe.' });
+      }
+      const gasto = gRes.rows[0];
+
+      await pool.query(
+        `INSERT INTO telegram_pending_edits (chat_id, gasto_id, source_message_id, updated_at)
+         VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+         ON CONFLICT (chat_id) DO UPDATE
+         SET gasto_id = EXCLUDED.gasto_id,
+             source_message_id = EXCLUDED.source_message_id,
+             updated_at = CURRENT_TIMESTAMP;`,
+        [chatId, gastoId, query.message.message_id]
+      );
+
+      let cats = [];
+      try {
+        const catRes = await pool.query('SELECT config FROM categorias_config WHERE id = 1;');
+        if (catRes.rows.length > 0 && Array.isArray(catRes.rows[0].config)) {
+          cats = catRes.rows[0].config;
+        }
+      } catch (e) {}
+
+      const keyboard = [];
+      for (let i = 0; i < cats.length; i += 2) {
+        const row = [];
+        for (let j = i; j < Math.min(i + 2, cats.length); j++) {
+          const c = cats[j];
+          const label = c.label || c.id.replace(/_/g, ' ');
+          row.push({
+            text: `${getCategoryEmoji(c.id)} ${label}`,
+            callback_data: `setcat_${gastoId}_${j}`
+          });
+        }
+        keyboard.push(row);
+      }
+      keyboard.push([{ text: '✖️ Cancelar', callback_data: 'cancel_edit_gasto' }]);
+
+      await bot.answerCallbackQuery(query.id);
+      await bot.sendMessage(
+        chatId,
+        `✏️ <b>Editar gasto:</b> <i>${gasto.descripcion}</i> ($${parseFloat(gasto.monto).toLocaleString('es-AR', { maximumFractionDigits: 2 })})\n\nEscribime (o mandame un audio) contando <b>de qué fue</b> (ej: <code>Asado con amigos</code>, <code>Alquiler</code>) y lo actualizo solo.\n\nO elegí rápido una categoría acá abajo:`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: keyboard }
+        }
+      );
+    } else if (data.startsWith('setcat_')) {
+      const [, gastoIdStr, catIdxStr] = data.split('_');
+      const gastoId = parseInt(gastoIdStr, 10);
+      const catIdx = parseInt(catIdxStr, 10);
+
+      const catRes = await pool.query('SELECT config FROM categorias_config WHERE id = 1;');
+      const cats = (catRes.rows[0] && Array.isArray(catRes.rows[0].config)) ? catRes.rows[0].config : [];
+      const selectedCat = cats[catIdx];
+      if (!selectedCat) {
+        return bot.answerCallbackQuery(query.id, { text: 'Categoría no encontrada.' });
+      }
+
+      const pendingRes = await pool.query('SELECT source_message_id FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
+      const sourceMessageId = pendingRes.rows[0]?.source_message_id || null;
+
+      const subcategoria = (selectedCat.subcategorias && selectedCat.subcategorias[0] && selectedCat.subcategorias[0].id)
+        ? selectedCat.subcategorias[0].id
+        : 'Otros';
+
+      const updRes = await pool.query(
+        'UPDATE gastos SET categoria = $1, subcategoria = $2 WHERE id = $3 AND chat_id = $4 RETURNING *;',
+        [selectedCat.id, subcategoria, gastoId, chatId]
+      );
+      await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
+
+      if (updRes.rows.length === 0) {
+        return bot.answerCallbackQuery(query.id, { text: 'El gasto ya no existe.' });
+      }
+
+      const gastoActualizado = updRes.rows[0];
+      await actualizarTarjetaOriginalTelegram(chatId, sourceMessageId, gastoActualizado);
+
+      const emoji = getCategoryEmoji(selectedCat.id);
+      const label = selectedCat.label || selectedCat.id.replace(/_/g, ' ');
+      await bot.answerCallbackQuery(query.id, { text: `Categoría: ${label}` });
+      await bot.editMessageText(`✅ Categoría actualizada a <b>${emoji} ${label}</b> para <i>${gastoActualizado.descripcion}</i>.`, {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        parse_mode: 'HTML'
+      });
+    } else if (data === 'cancel_edit_gasto') {
+      await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]).catch(() => {});
+      await bot.answerCallbackQuery(query.id, { text: 'Edición cancelada' });
+      await bot.editMessageText('✖️ Edición cancelada.', {
+        chat_id: chatId,
+        message_id: query.message.message_id
+      });
     } else if (data === 'export_csv_actual') {
       await bot.answerCallbackQuery(query.id, { text: 'Generando CSV...' });
       const hoy = new Date();

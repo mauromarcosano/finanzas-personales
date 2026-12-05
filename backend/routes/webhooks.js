@@ -205,6 +205,8 @@ const fallbackUalaParse = (rawText, explicitAmount, explicitMerchant) => {
 
   if (!monto) return null;
 
+  const es_transferencia = /\b(transferiste|transferencia enviada|enviaste|destinatario)\b/i.test(rawText || '');
+
   let descripcion = cleanMerchantDescription(explicitMerchant);
   if (!descripcion && rawText) {
     const merchantMatch = rawText.match(
@@ -215,7 +217,9 @@ const fallbackUalaParse = (rawText, explicitAmount, explicitMerchant) => {
     }
   }
   if (!descripcion) {
-    descripcion = 'Consumo Ualá';
+    descripcion = es_transferencia ? 'Transferencia Ualá' : 'Consumo Ualá';
+  } else if (es_transferencia && !/^transferencia/i.test(descripcion)) {
+    descripcion = descripcion === 'Consumo Ualá' ? 'Transferencia Ualá' : `Transferencia a ${descripcion}`;
   }
 
   let cuotas = 1;
@@ -231,6 +235,7 @@ const fallbackUalaParse = (rawText, explicitAmount, explicitMerchant) => {
 
   return {
     es_gasto: true,
+    es_transferencia,
     monto,
     descripcion,
     categoria,
@@ -328,17 +333,18 @@ const parseWithGemini = async (rawText) => {
 Texto recibido: "${rawText.slice(0, 1500)}"
 
 REGLAS:
-1. "es_gasto": true si representa un gasto, compra o pago saliente real aprobado; false si es un ingreso, transferencia recibida, rendimiento, devolución, rechazo, OTP/código o promoción.
+1. "es_gasto": true para TODA compra aprobada, pago con QR o transferencia saliente ("transferiste", "enviaste una transferencia", "comprobante de transferencia enviada", "pago con QR", "compra aprobada"); false ÚNICAMENTE si es ingreso/transferencia recibida, carga de saldo, devolución/reintegro, rendimiento, pago rechazado, código OTP/seguridad o promoción.
 2. "monto": número float positivo en ARS (respetando decimales como ",50" -> .5, y puntos de miles como "12.500,50" -> 12500.5).
-3. "descripcion": nombre limpio del comercio o concepto (2 a 5 palabras, primera letra en mayúscula).
+3. "descripcion": nombre limpio del comercio, destinatario o concepto (2 a 5 palabras, primera letra en mayúscula).
 4. "categoria" y "subcategoria": elegidas estrictamente de tus categorías disponibles.
 5. "metodo_pago": "Debito_Efectivo" para tarjeta prepaga Ualá, QR o transferencia saliente; "Tarjeta_Credito" SOLO si menciona tarjeta de crédito o cuotas.
 6. "cuotas": entero (1 si es 1 pago o no aplica).
 7. "monto_tipo": "total" o "por_cuota".
 8. "fecha": "YYYY-MM-DD" si se menciona una fecha explícita distinta a hoy, o null.
+9. "es_transferencia": true si es una transferencia bancaria o de billetera enviada a una persona/cuenta, false en caso contrario.
 
 Formato exacto:
-{"es_gasto":true,"monto":12500.5,"descripcion":"Carrefour Express","categoria":"Supermercado_y_Alimentacion","subcategoria":"Compra_Fuerte_Mes","metodo_pago":"Debito_Efectivo","cuotas":1,"monto_tipo":"total","fecha":null}`;
+{"es_gasto":true,"es_transferencia":false,"monto":12500.5,"descripcion":"Carrefour Express","categoria":"Supermercado_y_Alimentacion","subcategoria":"Compra_Fuerte_Mes","metodo_pago":"Debito_Efectivo","cuotas":1,"monto_tipo":"total","fecha":null}`;
 
   for (const modelName of candidates) {
     try {
@@ -523,15 +529,33 @@ router.post('/uala', async (req, res) => {
       }
 
       if (bot && chatIds.length > 0) {
+        const esTransferencia = Boolean(parsed.es_transferencia) || /\b(transferiste|transferencia)\b/i.test(rawText);
+        const titulo = esTransferencia ? '🟣 <b>Transferencia automática de Ualá</b>' : '🟣 <b>Gasto automático de Ualá</b>';
+        const hint = (esTransferencia || categoria === 'Otros')
+          ? '\n\n💡 <i>Tocá "✏️ Editar / Categorizar" (o respondé este mensaje) para anotar de qué fue este gasto.</i>'
+          : '';
         const iconoPago = metodo_pago === 'Tarjeta_Credito' ? '💳 Tarjeta de Crédito (1 pago)' : '💵 Ualá (Débito / Efectivo)';
-        const msg = `🟣 <b>Gasto automático de Ualá</b>\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}`;
+        const msg = `${titulo}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}${hint}`;
+        let savedMsgId = false;
         for (const cid of chatIds) {
-          await bot.sendMessage(cid, msg, {
+          const sentMsg = await bot.sendMessage(cid, msg, {
             parse_mode: 'HTML',
             reply_markup: {
-              inline_keyboard: [[{ text: '🗑️ Deshacer gasto', callback_data: `undo_gasto_${nuevoGasto.id}` }]]
+              inline_keyboard: [[
+                { text: '✏️ Editar / Categorizar', callback_data: `edit_gasto_${nuevoGasto.id}` },
+                { text: '🗑️ Deshacer', callback_data: `undo_gasto_${nuevoGasto.id}` }
+              ]]
             }
-          }).catch(err => console.warn('Error notificando Ualá a Telegram:', err.message));
+          }).catch(err => {
+            console.warn('Error notificando Ualá a Telegram:', err.message);
+            return null;
+          });
+          if (!savedMsgId && sentMsg && sentMsg.message_id) {
+            savedMsgId = true;
+            await deps.pool
+              .query('UPDATE webhook_events SET telegram_message_id = $1 WHERE id = $2;', [sentMsg.message_id, webhookEventId])
+              .catch(() => {});
+          }
         }
       }
 
@@ -552,5 +576,6 @@ module.exports = {
   shouldIgnoreUalaText,
   parseArgentineAmount,
   fallbackUalaParse,
-  buildEventHash
+  buildEventHash,
+  classifyExpenseCategory
 };
