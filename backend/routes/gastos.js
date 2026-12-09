@@ -3,6 +3,23 @@ const router = express.Router();
 const pool = require('../db');
 const { appendGastoToSheets } = require('../googleSheets');
 
+let onGastoCreatedFn = null;
+router.setOnGastoCreated = (fn) => {
+  onGastoCreatedFn = fn;
+};
+
+const SHORT_MONTHS_ES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+const getArgentinaNowParts = () => {
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date()).split('-').map(Number);
+  return { year: y, month: m, day: d };
+};
+
 const USUARIOS_AUTORIZADOS = (process.env.TELEGRAM_ALLOWED_USERS || '')
   .split(',')
   .map(id => parseInt(id.trim(), 10))
@@ -159,11 +176,101 @@ router.post('/', async (req, res) => {
 
     // Sincronización automática con Google Sheets
     appendGastoToSheets(nuevoGasto);
+    if (onGastoCreatedFn) onGastoCreatedFn(nuevoGasto.categoria);
 
     res.status(201).json(nuevoGasto);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error al agregar gasto desde la web' });
+  }
+});
+
+// GET /api/gastos/stats/monthly -> Evolución últimos N meses + comparativa + proyección de cierre
+router.get('/stats/monthly', async (req, res) => {
+  try {
+    const arNow = getArgentinaNowParts();
+    const targetMonth = Math.min(12, Math.max(1, parseInt(req.query.month, 10) || arNow.month));
+    const targetYear = parseInt(req.query.year, 10) || arNow.year;
+    const monthsCount = Math.min(12, Math.max(2, parseInt(req.query.months, 10) || 6));
+
+    const monthSequence = [];
+    for (let i = monthsCount - 1; i >= 0; i--) {
+      const d = new Date(targetYear, targetMonth - 1 - i, 1);
+      monthSequence.push({
+        year: d.getFullYear(),
+        month: d.getMonth() + 1,
+        label: SHORT_MONTHS_ES[d.getMonth()]
+      });
+    }
+
+    const first = monthSequence[0];
+    const nextAfterLast = new Date(targetYear, targetMonth, 1);
+    const startUtc = new Date(`${first.year}-${String(first.month).padStart(2, '0')}-01T00:00:00-03:00`).toISOString();
+    const endUtc = new Date(`${nextAfterLast.getFullYear()}-${String(nextAfterLast.getMonth() + 1).padStart(2, '0')}-01T00:00:00-03:00`).toISOString();
+
+    const result = await pool.query(`
+      SELECT
+        extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires'))::int AS year,
+        extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires'))::int AS month,
+        COALESCE(SUM(monto), 0)::float AS total,
+        COALESCE(SUM(CASE WHEN metodo_pago = 'Tarjeta_Credito' THEN monto ELSE 0 END), 0)::float AS total_tarjeta,
+        COALESCE(SUM(CASE WHEN metodo_pago != 'Tarjeta_Credito' THEN monto ELSE 0 END), 0)::float AS total_debito,
+        COUNT(*)::int AS count
+      FROM gastos
+      WHERE fecha >= ($1::timestamptz AT TIME ZONE 'UTC')
+        AND fecha < ($2::timestamptz AT TIME ZONE 'UTC')
+      GROUP BY 1, 2
+      ORDER BY 1 ASC, 2 ASC;
+    `, [startUtc, endUtc]);
+
+    const rowMap = new Map();
+    for (const r of result.rows) {
+      rowMap.set(`${r.year}-${r.month}`, r);
+    }
+
+    const series = monthSequence.map(m => {
+      const found = rowMap.get(`${m.year}-${m.month}`);
+      return {
+        year: m.year,
+        month: m.month,
+        label: m.label,
+        total: found ? parseFloat(found.total) : 0,
+        total_tarjeta: found ? parseFloat(found.total_tarjeta) : 0,
+        total_debito: found ? parseFloat(found.total_debito) : 0,
+        count: found ? found.count : 0
+      };
+    });
+
+    const currentItem = series[series.length - 1];
+    const previousItem = series[series.length - 2];
+    const currentTotal = currentItem ? currentItem.total : 0;
+    const previousTotal = previousItem ? previousItem.total : 0;
+    const deltaPct = previousTotal > 0
+      ? Number((((currentTotal - previousTotal) / previousTotal) * 100).toFixed(1))
+      : null;
+
+    const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+    const isCurrentMonth = (targetYear === arNow.year && targetMonth === arNow.month);
+    const daysElapsed = isCurrentMonth ? Math.max(1, arNow.day) : daysInMonth;
+    const dailyAvg = Number((currentTotal / daysElapsed).toFixed(2));
+    const projectedTotal = isCurrentMonth ? Number((dailyAvg * daysInMonth).toFixed(2)) : currentTotal;
+
+    res.json({
+      months: series,
+      comparison: {
+        currentTotal,
+        previousTotal,
+        deltaPct,
+        isCurrentMonth,
+        daysElapsed,
+        daysInMonth,
+        dailyAvg,
+        projectedTotal
+      }
+    });
+  } catch (err) {
+    console.error('Error obteniendo estadísticas mensuales:', err);
+    res.status(500).json({ error: 'Error al obtener estadísticas mensuales' });
   }
 });
 

@@ -36,7 +36,7 @@ body {
 }
 
 .dashboard-container {
-  max-w-width: 1200px;
+  max-width: 1240px;
   margin: 0 auto;
   padding: 2rem;
 }
@@ -119,6 +119,12 @@ body {
   }
   .list-section {
     grid-column: span 2;
+  }
+  .evolution-section {
+    grid-column: span 2;
+  }
+  .budget-section {
+    grid-column: span 1;
   }
 }
 

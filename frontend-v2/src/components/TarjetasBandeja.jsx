@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { CreditCard, Plus, Calendar, Clock, CheckCircle2, Trash2, Zap, Pencil } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { CreditCard, Plus, Calendar, Clock, CheckCircle2, Trash2, Zap, Pencil, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 const CountUp = ReactCountUp.default || ReactCountUp;
@@ -214,6 +214,37 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
     if (daysToCierre < 0) isClosed = true;
   }
 
+  const proyeccion6Meses = useMemo(() => {
+    const months = [];
+    for (let offset = 0; offset < 6; offset++) {
+      const ref = new Date(selectedYear, selectedMonth + offset, 1);
+      const y = ref.getFullYear();
+      const m = ref.getMonth();
+      const labelRaw = ref.toLocaleDateString('es-AR', { month: 'short' });
+      const label = labelRaw.charAt(0).toUpperCase() + labelRaw.slice(1).replace('.', '');
+
+      let cuotasMes = 0;
+      cuotasPendientes.forEach(c => {
+        if (c.estado !== 'Pendiente') return;
+        const ym = getCuotaYearMonth(c.fecha_compra, c.numero_cuota, c.cuota_inicial || 1);
+        if (ym.year === y && ym.month === m) {
+          cuotasMes += parseFloat(c.monto) || 0;
+        }
+      });
+
+      months.push({
+        key: `${y}-${m}`,
+        label: `${label} ${String(y).slice(-2)}`,
+        cuotas: cuotasMes,
+        suscripciones: totalSuscripciones,
+        total: cuotasMes + totalSuscripciones
+      });
+    }
+    return months;
+  }, [cuotasPendientes, totalSuscripciones, selectedYear, selectedMonth]);
+
+  const maxProyeccion = Math.max(1, ...proyeccion6Meses.map(p => p.total));
+
   return (
     <main>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
@@ -370,6 +401,47 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
               ))}
             </div>
           )}
+        </div>
+
+        {/* PROYECCIÓN PRÓXIMOS 6 MESES */}
+        <div className="glass-card" style={{ gridColumn: '1 / -1' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div className="card-title" style={{ marginBottom: 0 }}>
+              <TrendingUp size={16} color="#8b5cf6" />
+              Proyección de Compromisos (Próximos 6 Meses)
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              Cuotas pendientes + Suscripciones fijas
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.85rem' }}>
+            {proyeccion6Meses.map((p, idx) => {
+              const barPct = Math.max(p.total > 0 ? 8 : 0, Math.round((p.total / maxProyeccion) * 100));
+              return (
+                <div
+                  key={p.key}
+                  style={{
+                    padding: '0.85rem',
+                    borderRadius: '0.75rem',
+                    background: idx === 0 ? 'rgba(139, 92, 246, 0.14)' : 'rgba(15, 23, 42, 0.5)',
+                    border: idx === 0 ? '1px solid rgba(139, 92, 246, 0.4)' : '1px solid var(--border-color)'
+                  }}
+                >
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: idx === 0 ? '#e9d5ff' : 'var(--text-muted)' }}>{p.label}</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800, margin: '0.3rem 0', color: '#fff' }}>
+                    ${p.total.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                  </div>
+                  <div style={{ width: '100%', height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.45rem' }}>
+                    <div style={{ width: `${barPct}%`, height: '100%', background: 'linear-gradient(90deg, #8b5cf6, #3b82f6)', borderRadius: '999px' }} />
+                  </div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                    Cuotas: ${p.cuotas.toLocaleString('es-AR', { maximumFractionDigits: 0 })} • Suscr: ${p.suscripciones.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 

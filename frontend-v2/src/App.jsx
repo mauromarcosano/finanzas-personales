@@ -11,6 +11,7 @@ import AiModal from './components/modals/AiModal';
 import ReminderModal from './components/modals/ReminderModal';
 import ScanResumenModal from './components/modals/ScanResumenModal';
 import ConfigModal from './components/modals/ConfigModal';
+import BudgetModal from './components/modals/BudgetModal';
 import AuthLockScreen, { getIsAuthenticated, logoutUser } from './components/AuthLockScreen';
 
 import { API_BASE } from './config';
@@ -34,8 +35,37 @@ function App() {
   const [suscripciones, setSuscripciones] = useState([]);
   const [categoriasConfig, setCategoriasConfig] = useState([]);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
+  const [monthlyStats, setMonthlyStats] = useState(null);
+  const [presupuestos, setPresupuestos] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('date_desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const lastFetchRef = useRef(0);
+
+  const fetchMonthlyStats = async (targetDate = currentDate) => {
+    try {
+      const month = targetDate.getMonth() + 1;
+      const year = targetDate.getFullYear();
+      const res = await fetch(`${API_URL}/stats/monthly?months=6&month=${month}&year=${year}`);
+      if (res.ok) {
+        setMonthlyStats(await res.json());
+      }
+    } catch (error) {
+      console.error('Error fetching monthly stats:', error);
+    }
+  };
+
+  const fetchPresupuestos = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/presupuestos`);
+      if (res.ok) {
+        setPresupuestos(await res.json());
+      }
+    } catch (error) {
+      console.error('Error fetching presupuestos:', error);
+    }
+  };
 
   const fetchCuotas = async () => {
     try {
@@ -91,7 +121,9 @@ function App() {
       await Promise.all([
         fetchGastos(targetDate),
         fetchCuotas(),
-        fetchSuscripciones()
+        fetchSuscripciones(),
+        fetchMonthlyStats(targetDate),
+        fetchPresupuestos()
       ]);
       lastFetchRef.current = Date.now();
       if (manual) toast.success('Datos actualizados');
@@ -128,7 +160,7 @@ function App() {
     return gastos;
   }, [gastos]);
 
-  const { totalMes, totalTarjeta, chartData, mayorGasto, uniqueCategories, uniqueSubCategories } = useMemo(() => {
+  const { totalMes, totalTarjeta, chartData, mayorGasto, uniqueCategories, uniqueSubCategories, categoryTotalsMap } = useMemo(() => {
     const categoryTotals = {};
     let total = 0;
     let totalTC = 0;
@@ -181,7 +213,8 @@ function App() {
       chartData: slices, 
       mayorGasto: maxGasto,
       uniqueCategories: Array.from(cats).sort(),
-      uniqueSubCategories: Array.from(subCats).sort()
+      uniqueSubCategories: Array.from(subCats).sort(),
+      categoryTotalsMap: categoryTotals
     };
   }, [displayGastos, categoryFilter]);
 
@@ -222,6 +255,7 @@ function App() {
            toast.success('Compra en cuotas agregada');
         } else {
            setGastos(prev => [result, ...prev]);
+           fetchMonthlyStats(currentDate);
            toast.success('Gasto registrado');
         }
         setIsCreating(false);
@@ -256,6 +290,7 @@ function App() {
       if (res.ok) {
         const result = await res.json();
         setGastos(prev => prev.map(g => g.id === result.id ? result : g));
+        fetchMonthlyStats(currentDate);
         setEditingGasto(null);
         toast.success('Gasto actualizado');
       } else {
@@ -287,6 +322,7 @@ function App() {
       const res = await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setGastos(prev => prev.filter(g => g.id !== id));
+        fetchMonthlyStats(currentDate);
         toast.success('Gasto eliminado');
         return true;
       } else {
@@ -331,14 +367,45 @@ function App() {
   const monthName = currentDate.toLocaleDateString('es-AR', { month: 'long' });
   const capitalizedMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
 
+  const normText = (str) => (str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
   const filteredGastos = useMemo(() => {
-    return displayGastos.filter(g => {
+    const q = normText(searchQuery.trim());
+    const list = displayGastos.filter(g => {
       const matchCat = categoryFilter === 'Todas' || (g.categoria || '') === categoryFilter;
       const matchSubCat = subCategoryFilter === 'Todas' || (g.subcategoria || '') === subCategoryFilter;
       const matchPayment = paymentMethodFilter === 'Todos' || (g.metodo_pago || 'Debito_Efectivo') === paymentMethodFilter;
-      return matchCat && matchSubCat && matchPayment;
+      if (!matchCat || !matchSubCat || !matchPayment) return false;
+      if (!q) return true;
+      const haystack = normText(`${g.descripcion || ''} ${(g.categoria || '').replace(/_/g, ' ')} ${(g.subcategoria || '').replace(/_/g, ' ')}`);
+      return haystack.includes(q);
     });
-  }, [displayGastos, categoryFilter, subCategoryFilter, paymentMethodFilter]);
+
+    if (sortBy === 'amount_desc') {
+      return [...list].sort((a, b) => parseFloat(b.monto) - parseFloat(a.monto));
+    }
+    if (sortBy === 'amount_asc') {
+      return [...list].sort((a, b) => parseFloat(a.monto) - parseFloat(b.monto));
+    }
+    return list;
+  }, [displayGastos, categoryFilter, subCategoryFilter, paymentMethodFilter, searchQuery, sortBy]);
+
+  const filteredSubtotal = useMemo(() => {
+    return filteredGastos.reduce((acc, g) => acc + (parseFloat(g.monto) || 0), 0);
+  }, [filteredGastos]);
+
+  const hasActiveFilters = categoryFilter !== 'Todas' || subCategoryFilter !== 'Todas' || paymentMethodFilter !== 'Todos' || searchQuery.trim() !== '';
+
+  const handleSelectMonth = (year, month) => {
+    setCurrentDate(new Date(year, month - 1, 1));
+  };
+
+  const handleClearFilters = () => {
+    setCategoryFilter('Todas');
+    setSubCategoryFilter('Todas');
+    setPaymentMethodFilter('Todos');
+    setSearchQuery('');
+  };
 
   return (
     <div className="dashboard-container">
@@ -587,6 +654,21 @@ function App() {
           setEditingGasto={setEditingGasto}
           handleDelete={handleDelete}
           handleExportCsv={handleExportCsv}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          sortBy={sortBy}
+          setSortBy={setSortBy}
+          filteredSubtotal={filteredSubtotal}
+          hasActiveFilters={hasActiveFilters}
+          handleClearFilters={handleClearFilters}
+          monthlyStats={monthlyStats}
+          selectedYear={currentDate.getFullYear()}
+          selectedMonth={currentDate.getMonth() + 1}
+          onSelectMonth={handleSelectMonth}
+          presupuestos={presupuestos}
+          categoryTotalsMap={categoryTotalsMap}
+          categoriasConfig={categoriasConfig}
+          onOpenBudgets={() => setIsBudgetModalOpen(true)}
         />
       )}
 
@@ -631,6 +713,7 @@ function App() {
         onImportSuccess={() => {
           fetchGastos();
           fetchCuotas();
+          fetchMonthlyStats();
         }}
       />
 
@@ -640,6 +723,17 @@ function App() {
           onClose={() => setIsConfigModalOpen(false)}
           categorias={categoriasConfig}
           setCategorias={setCategoriasConfig}
+        />
+      )}
+
+      {isBudgetModalOpen && (
+        <BudgetModal
+          onClose={() => setIsBudgetModalOpen(false)}
+          categoriasConfig={categoriasConfig}
+          presupuestos={presupuestos}
+          setPresupuestos={setPresupuestos}
+          categoryTotalsMap={categoryTotalsMap}
+          totalMes={totalMes}
         />
       )}
 

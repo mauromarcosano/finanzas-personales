@@ -11,7 +11,8 @@ let deps = {
   appendGastoToSheets: null,
   obtenerChatIdsNotificaciones: null,
   getBot: null,
-  ensureDBReady: null
+  ensureDBReady: null,
+  onGastoCreated: null
 };
 
 /**
@@ -582,6 +583,9 @@ router.post('/uala', async (req, res) => {
 
       if (deps.appendGastoToSheets) {
         deps.appendGastoToSheets(nuevoGasto);
+      }
+      if (deps.onGastoCreated) {
+        deps.onGastoCreated(nuevoGasto.categoria);
       }
 
       if (bot && chatIds.length > 0) {

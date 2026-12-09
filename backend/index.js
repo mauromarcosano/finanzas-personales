@@ -175,8 +175,18 @@ const initDB = async () => {
       );
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS presupuestos (
+        categoria VARCHAR(100) PRIMARY KEY,
+        monto_limite DECIMAL(12, 2) NOT NULL,
+        alerta_80_mes VARCHAR(7),
+        alerta_100_mes VARCHAR(7),
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     dbReady = true;
-    console.log('✅ Base de datos inicializada: tablas "gastos", "compras_tarjeta", "cuotas_tarjeta", "recordatorio_config", "webhook_events" y "telegram_pending_edits" listas.');
+    console.log('✅ Base de datos inicializada: tablas listas (incluye "webhook_events", "telegram_pending_edits" y "presupuestos").');
   } catch (error) {
     dbReady = false;
     console.error('❌ Error al inicializar la base de datos:', error);
@@ -217,6 +227,7 @@ const categoriasRouter = require('./routes/categorias');
 const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder } = require('./routes/recordatorio');
 const { router: authRouter, JWT_SECRET } = require('./routes/auth');
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
+const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
 const jwt = require('jsonwebtoken');
 
 app.get('/', (req, res) => {
@@ -295,6 +306,7 @@ app.use('/api/ai', aiRouter);
 app.use('/api/categorias', categoriasRouter);
 app.use('/api/recordatorio', recordatorioRouter);
 app.use('/api/webhooks', webhooksRouter);
+app.use('/api/presupuestos', presupuestosRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -1125,6 +1137,7 @@ bot.on('message', async (msg) => {
         const row = resIns.rows[0];
         insertedIds.push(row.id);
         appendGastoToSheets(row);
+        triggerBudgetCheck(cat);
 
         const emoji = getCategoryEmoji(cat);
         const iconoPago = metodo === 'Tarjeta_Credito' ? '💳' : '💵';
@@ -1226,6 +1239,7 @@ bot.on('message', async (msg) => {
     const nuevoGasto = queryResult.rows[0];
 
     appendGastoToSheets(nuevoGasto);
+    triggerBudgetCheck(categoria);
 
     const iconoPago = metodo_pago === 'Tarjeta_Credito' ? '💳 Tarjeta de Crédito (1 pago)' : '💵 Débito / Efectivo';
     const replyMsg = `✅ <b>Gasto registrado</b>\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}`;
@@ -1348,6 +1362,14 @@ setTriggerReminder(async (forced = false) => {
   return { count: chatIds.length, hora, activo };
 });
 
+const triggerBudgetCheck = (categoria) => {
+  obtenerChatIdsNotificaciones()
+    .then(chatIds => checkAndNotifyBudgets({ pool, bot, chatIds, categoria, getCategoryEmoji }))
+    .catch(err => console.warn('Error chequeando presupuestos:', err.message));
+};
+
+gastosRouter.setOnGastoCreated(triggerBudgetCheck);
+
 setUalaDependencies({
   pool,
   getGeminiModel,
@@ -1356,7 +1378,8 @@ setUalaDependencies({
   appendGastoToSheets,
   obtenerChatIdsNotificaciones,
   getBot: () => bot,
-  ensureDBReady
+  ensureDBReady,
+  onGastoCreated: triggerBudgetCheck
 });
 
 // Respuestas a botones de Telegram (Inline Keyboard Callbacks)
