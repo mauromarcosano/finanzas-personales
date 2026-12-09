@@ -156,6 +156,165 @@
   color: #BE123C;
 }
 
+/* ========================================================
+   Tema Blanco Claro (Pure Light)
+   ======================================================== */
+[data-theme="pure-light"] {
+  --bg-dark: #F7F7F8;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #FAFAFA;
+  --bg-elevated: #F4F4F5;
+  --bg-elevated-hover: #E4E4E7;
+
+  --primary: #4F46E5;
+  --accent: #0D9488;
+  --warning: #D97706;
+  --danger: #DC2626;
+  --success: #16A34A;
+
+  --text-main: #09090B;
+  --text-secondary: #52525B;
+  --text-muted: #71717A;
+
+  --border-color: rgba(9, 9, 11, 0.10);
+  --border-subtle: rgba(9, 9, 11, 0.06);
+  --border-hover: rgba(9, 9, 11, 0.20);
+}
+
+[data-theme="pure-light"] body {
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+}
+
+[data-theme="pure-light"] button.primary {
+  background: #18181B;
+  color: #FFFFFF;
+  border-color: #18181B;
+}
+
+[data-theme="pure-light"] button.primary:hover:not(:disabled) {
+  background: #27272A;
+  border-color: #27272A;
+}
+
+[data-theme="pure-light"] button.secondary,
+[data-theme="pure-light"] .config-new-cat-btn {
+  color: var(--text-main);
+}
+
+[data-theme="pure-light"] button.ghost:hover:not(:disabled),
+[data-theme="pure-light"] button.icon-btn:hover:not(:disabled),
+[data-theme="pure-light"] .config-cat-item:hover {
+  background: rgba(9, 9, 11, 0.05);
+}
+
+[data-theme="pure-light"] .config-cat-item.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-hover);
+}
+
+[data-theme="pure-light"] .expense-row:hover {
+  background: rgba(9, 9, 11, 0.03);
+}
+
+[data-theme="pure-light"] .expense-row-pill {
+  background: var(--bg-elevated);
+  border-color: var(--border-color);
+  color: var(--text-secondary);
+}
+
+[data-theme="pure-light"] .expense-row-pill:hover {
+  background: var(--bg-elevated-hover);
+  color: var(--text-main);
+}
+
+[data-theme="pure-light"] .expense-row-pill.active {
+  background: rgba(79, 70, 229, 0.10);
+  border-color: rgba(79, 70, 229, 0.38);
+  color: #4338CA;
+}
+
+[data-theme="pure-light"] .modal-overlay {
+  background: rgba(9, 9, 11, 0.35);
+}
+
+[data-theme="pure-light"] .form-group select option,
+[data-theme="pure-light"] .filter-select option {
+  background: #FFFFFF;
+  color: #09090B;
+}
+
+[data-theme="pure-light"] .form-group input:focus,
+[data-theme="pure-light"] .form-group select:focus,
+[data-theme="pure-light"] .config-sidebar-search input:focus,
+[data-theme="pure-light"] .filter-select:hover:not(:disabled),
+[data-theme="pure-light"] .filter-select:focus,
+[data-theme="pure-light"] .filter-input:focus {
+  border-color: rgba(79, 70, 229, 0.45);
+}
+
+[data-theme="pure-light"] .card-pill.active {
+  background: rgba(79, 70, 229, 0.09);
+  border-color: rgba(79, 70, 229, 0.45);
+  color: #09090B;
+}
+
+[data-theme="pure-light"] .card-pill.active .card-pill-amount {
+  color: #4338CA;
+}
+
+[data-theme="pure-light"] .cuota-chip.paid {
+  background: rgba(22, 163, 74, 0.10);
+  border-color: rgba(22, 163, 74, 0.28);
+  color: #15803D;
+}
+
+[data-theme="pure-light"] .cuota-chip.current-month {
+  border-color: rgba(79, 70, 229, 0.45);
+  background: rgba(79, 70, 229, 0.10);
+  color: #4338CA;
+}
+
+[data-theme="pure-light"] .ai-narrative-box p {
+  color: var(--text-main);
+}
+
+[data-theme="pure-light"] .ai-highlight-item {
+  background: rgba(9, 9, 11, 0.03);
+}
+
+[data-theme="pure-light"] .user-header-pill {
+  background: var(--bg-elevated);
+  border-color: var(--border-color);
+  color: #18181B;
+}
+
+[data-theme="pure-light"] .config-subcat-chip {
+  background: var(--bg-elevated);
+  border-color: var(--border-color);
+  color: #18181B;
+}
+
+[data-theme="pure-light"] .config-subcat-chip:hover {
+  background: var(--bg-elevated-hover);
+  border-color: var(--border-hover);
+}
+
+[data-theme="pure-light"] .config-subcat-chip-btn {
+  color: #52525B;
+  opacity: 0.78;
+}
+
+[data-theme="pure-light"] .kpi-delta-badge.down {
+  background: rgba(22, 163, 74, 0.11);
+  color: #15803D;
+}
+
+[data-theme="pure-light"] .kpi-delta-badge.up {
+  background: rgba(220, 38, 38, 0.10);
+  color: #DC2626;
+}
+
 .mobile-only {
   display: none !important;
 }
@@ -1515,8 +1674,9 @@ button.icon-btn.compact {
     border-top: 1px solid var(--border-color);
   }
 
-  [data-theme="rose-pastel"] .mobile-bottom-nav {
-    background: rgba(255, 255, 255, 0.9);
+  [data-theme="rose-pastel"] .mobile-bottom-nav,
+  [data-theme="pure-light"] .mobile-bottom-nav {
+    background: rgba(255, 255, 255, 0.92);
   }
 
   .mobile-nav-item {
@@ -1542,8 +1702,12 @@ button.icon-btn.compact {
   }
 
   [data-theme="zinc-dark"] .mobile-nav-item.active,
-  :root:not([data-theme="rose-pastel"]) .mobile-nav-item.active {
+  :root:not([data-theme="rose-pastel"]):not([data-theme="pure-light"]) .mobile-nav-item.active {
     color: var(--text-main);
+  }
+
+  [data-theme="pure-light"] .mobile-nav-item.active {
+    color: var(--primary);
   }
 
   .mobile-fab-btn {
@@ -1572,6 +1736,12 @@ button.icon-btn.compact {
     box-shadow: 0 6px 18px rgba(219, 90, 142, 0.35);
   }
 
+  [data-theme="pure-light"] .mobile-fab-btn {
+    background: #18181B;
+    color: #FFFFFF;
+    box-shadow: 0 6px 18px rgba(9, 9, 11, 0.24);
+  }
+
   /* Native iOS Action Sheet */
   .action-sheet-overlay {
     display: flex !important;
@@ -1589,6 +1759,10 @@ button.icon-btn.compact {
 
   [data-theme="rose-pastel"] .action-sheet-overlay {
     background: rgba(45, 27, 38, 0.35);
+  }
+
+  [data-theme="pure-light"] .action-sheet-overlay {
+    background: rgba(9, 9, 11, 0.35);
   }
 
   .action-sheet-container {
@@ -2158,7 +2332,7 @@ button.icon-btn.compact {
 
 .theme-choice-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 0.65rem;
 }
 
@@ -2259,6 +2433,25 @@ button.icon-btn.compact {
 
 [data-theme="rose-pastel"] .expense-row-highlighted {
   animation: highlightRowPulseRose 2.4s ease-out forwards;
+}
+
+@keyframes highlightRowPulseLight {
+  0% {
+    background: rgba(79, 70, 229, 0.16);
+    box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.50);
+  }
+  70% {
+    background: rgba(79, 70, 229, 0.08);
+    box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.25);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+[data-theme="pure-light"] .expense-row-highlighted {
+  animation: highlightRowPulseLight 2.4s ease-out forwards;
 }
 
 /* ========================================================

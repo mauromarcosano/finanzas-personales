@@ -121,6 +121,17 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', activeTheme);
     localStorage.setItem('billetera_theme', activeTheme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        'content',
+        activeTheme === 'rose-pastel'
+          ? '#FFF7F9'
+          : activeTheme === 'pure-light'
+            ? '#F7F7F8'
+            : '#09090B'
+      );
+    }
   }, [activeTheme]);
 
   const fetchGastos = async (targetDate = currentDate) => {
@@ -228,7 +239,9 @@ function App() {
     let currentOffset = 0;
     const colors = activeTheme === 'rose-pastel'
       ? ['#DB5A8E', '#C084FC', '#F48B94', '#F59E9B', '#A78BFA', '#67B8A8', '#7DA7E8', '#E9A8C9', '#D88FA8', '#B8A0B0']
-      : ['#5E6AD2', '#3B82F6', '#14B8A6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
+      : activeTheme === 'pure-light'
+        ? ['#4F46E5', '#2563EB', '#0D9488', '#D97706', '#E11D48', '#7C3AED', '#059669', '#0284C7', '#64748B', '#EA580C']
+        : ['#5E6AD2', '#3B82F6', '#14B8A6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
     
     const sortedCategories = Object.entries(categoryTotals)
       .sort((a, b) => b[1] - a[1])

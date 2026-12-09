@@ -22,6 +22,13 @@ import {
 } from 'lucide-react';
 import { STORAGE_TOKEN_KEY } from '../../apiInterceptor';
 
+const THEME_ORDER = ['zinc-dark', 'pure-light', 'rose-pastel'];
+const THEME_LABELS = {
+  'zinc-dark': 'Zinc Dark',
+  'pure-light': 'Blanco Claro',
+  'rose-pastel': 'Rosa Pastel'
+};
+
 export default function ConfigModal({
   isOpen,
   onClose,
@@ -303,7 +310,7 @@ export default function ConfigModal({
         if (setCurrentUser) {
           setCurrentUser(prev => prev ? { ...prev, theme } : { theme });
         }
-        toast.success(theme === 'rose-pastel' ? 'Tema Rosa Pastel aplicado' : 'Tema Zinc Dark aplicado');
+        toast.success(`Tema ${THEME_LABELS[theme] || theme} aplicado`);
       } else {
         toast.error('No se pudo actualizar el tema');
       }
@@ -399,7 +406,8 @@ export default function ConfigModal({
   };
 
   const handleToggleUserTheme = async (u) => {
-    const nextTheme = u.theme === 'rose-pastel' ? 'zinc-dark' : 'rose-pastel';
+    const currentIdx = THEME_ORDER.indexOf(u.theme || 'zinc-dark');
+    const nextTheme = THEME_ORDER[(currentIdx + 1) % THEME_ORDER.length];
     try {
       const res = await fetch(`${API_BASE}/api/auth/users/${u.id}`, {
         method: 'PUT',
@@ -411,7 +419,7 @@ export default function ConfigModal({
         if (currentUser && Number(u.id) === Number(currentUser.id) && setCurrentUser) {
           setCurrentUser(prev => ({ ...prev, theme: nextTheme }));
         }
-        toast.success(`Tema de ${u.display_name} cambiado a ${nextTheme === 'rose-pastel' ? 'Rosa Pastel' : 'Zinc Dark'}`);
+        toast.success(`Tema de ${u.display_name} cambiado a ${THEME_LABELS[nextTheme] || nextTheme}`);
       }
     } catch (e) {
       toast.error('Error cambiando tema del usuario');
@@ -864,6 +872,22 @@ export default function ConfigModal({
 
                 <button
                   type="button"
+                  className={`theme-choice-card ${currentTheme === 'pure-light' ? 'active' : ''}`}
+                  onClick={() => handleChangeTheme('pure-light')}
+                >
+                  <div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Blanco Claro</div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Limpio y minimalista</div>
+                  </div>
+                  <div className="theme-swatch-row">
+                    <span className="theme-swatch" style={{ background: '#FFFFFF' }} />
+                    <span className="theme-swatch" style={{ background: '#4F46E5' }} />
+                    <span className="theme-swatch" style={{ background: '#18181B' }} />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
                   className={`theme-choice-card ${currentTheme === 'rose-pastel' ? 'active' : ''}`}
                   onClick={() => handleChangeTheme('rose-pastel')}
                 >
@@ -1070,6 +1094,7 @@ export default function ConfigModal({
                   <label>Tema por defecto</label>
                   <select value={newUserTheme} onChange={e => setNewUserTheme(e.target.value)}>
                     <option value="rose-pastel">Rosa Pastel</option>
+                    <option value="pure-light">Blanco Claro</option>
                     <option value="zinc-dark">Zinc Dark</option>
                   </select>
                 </div>
@@ -1119,7 +1144,7 @@ export default function ConfigModal({
                               onClick={() => handleToggleUserTheme(u)}
                               title="Cambiar tema visual de este usuario"
                             >
-                              <Palette size={12} /> {u.theme === 'rose-pastel' ? 'Rosa Pastel' : 'Zinc Dark'}
+                              <Palette size={12} /> {THEME_LABELS[u.theme] || 'Zinc Dark'}
                             </button>
 
                             <button

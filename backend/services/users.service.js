@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 
-const ALLOWED_THEMES = new Set(['zinc-dark', 'rose-pastel']);
+const ALLOWED_THEMES = new Set(['zinc-dark', 'pure-light', 'rose-pastel']);
 
 const DEFAULT_CATEGORIES = [
   { id: 'Supermercado_y_Alimentacion', label: 'Supermercado y Alimentación', subcategorias: [{ id: 'Compra_Fuerte_Mes', label: 'Compra Fuerte Mes' }, { id: 'Carniceria_Verduleria', label: 'Carnicería/Verdulería' }, { id: 'Panaderia', label: 'Panadería' }] },
