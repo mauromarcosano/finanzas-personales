@@ -1,5 +1,5 @@
 import React from 'react';
-import { CreditCard, AlertCircle, Pencil, Download, Search, X, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { CreditCard, AlertCircle, Pencil, Download, Search, X, ArrowUpRight, ArrowDownRight, SlidersHorizontal, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 import BankBadge from './BankBadge';
@@ -35,10 +35,40 @@ const Dashboard = ({
   presupuestos = [],
   categoryTotalsMap = {},
   categoriasConfig = [],
-  onOpenBudgets
+  onOpenBudgets,
+  onOpenTarjetas
 }) => {
   const [hoveredSlice, setHoveredSlice] = React.useState(null);
   const [hoveredMonth, setHoveredMonth] = React.useState(null);
+  const [showMobileFilters, setShowMobileFilters] = React.useState(false);
+  const [highlightedGastoId, setHighlightedGastoId] = React.useState(null);
+  const highlightTimeoutRef = React.useRef(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    };
+  }, []);
+
+  const handleGoToMayorGasto = () => {
+    if (!mayorGasto) return;
+    if (!filteredGastos.some(g => g.id === mayorGasto.id) && handleClearFilters) {
+      handleClearFilters();
+    }
+    setHighlightedGastoId(mayorGasto.id);
+    if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    setTimeout(() => {
+      const el = document.getElementById(`expense-row-${mayorGasto.id}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 90);
+    highlightTimeoutRef.current = setTimeout(() => setHighlightedGastoId(null), 2400);
+  };
+
+  const activeSelectFiltersCount =
+    (categoryFilter !== 'Todas' ? 1 : 0) +
+    (subCategoryFilter !== 'Todas' ? 1 : 0) +
+    (paymentMethodFilter !== 'Todos' ? 1 : 0) +
+    (sortBy !== 'date_desc' ? 1 : 0);
 
   const comp = monthlyStats?.comparison || null;
   const monthSeries = Array.isArray(monthlyStats?.months) ? monthlyStats.months : [];
@@ -58,6 +88,7 @@ const Dashboard = ({
 
   const tarjetaShare = totalMes > 0 ? (totalTarjeta / totalMes) * 100 : 0;
   const mayorPct = mayorGasto && totalMes > 0 ? (parseFloat(mayorGasto.monto) / totalMes) * 100 : 0;
+  const activeFocusSlice = hoveredSlice || chartData.find(s => s.filterKey === categoryFilter) || chartData[0] || null;
 
   return (
     <main className="bento-grid">
@@ -70,7 +101,7 @@ const Dashboard = ({
           <div className="card-title">Dinero total del mes</div>
           {comp && comp.deltaPct !== null && comp.deltaPct !== undefined && (
             <span
-              className="tabular-nums"
+              className={`tabular-nums kpi-delta-badge ${comp.deltaPct <= 0 ? 'down' : 'up'}`}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -78,9 +109,7 @@ const Dashboard = ({
                 fontSize: '0.72rem',
                 fontWeight: 500,
                 padding: '0.15rem 0.5rem',
-                borderRadius: '999px',
-                background: comp.deltaPct <= 0 ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                color: comp.deltaPct <= 0 ? '#4ADE80' : '#F87171'
+                borderRadius: '999px'
               }}
               title={`Mes anterior: $${(comp.previousTotal || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`}
             >
@@ -108,9 +137,22 @@ const Dashboard = ({
       {/* KPI 2: Consumo Tarjeta */}
       <motion.div
         initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.04 }}
-        className="glass-card card-tarjeta"
+        className="glass-card card-tarjeta kpi-clickable"
+        role="button"
+        tabIndex={0}
+        onClick={() => onOpenTarjetas && onOpenTarjetas()}
+        onKeyDown={e => {
+          if ((e.key === 'Enter' || e.key === ' ') && onOpenTarjetas) {
+            e.preventDefault();
+            onOpenTarjetas();
+          }
+        }}
+        title="Ir a Tarjetas"
       >
-        <div className="card-title">Consumo tarjeta (mes)</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+          <div className="card-title">Consumo tarjeta (mes)</div>
+          <ChevronRight size={14} className="kpi-nav-chevron" />
+        </div>
         <div className="card-value">
           <span className="currency">$</span>
           <CountUp end={totalTarjeta} duration={0.9} separator="." />
@@ -123,14 +165,27 @@ const Dashboard = ({
       {/* KPI 3: Mayor Gasto del Mes */}
       <motion.div
         initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.08 }}
-        className="glass-card card-mayor"
+        className={`glass-card card-mayor ${mayorGasto ? 'kpi-clickable' : ''}`}
+        role={mayorGasto ? 'button' : undefined}
+        tabIndex={mayorGasto ? 0 : undefined}
+        onClick={mayorGasto ? handleGoToMayorGasto : undefined}
+        onKeyDown={mayorGasto ? (e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleGoToMayorGasto();
+          }
+        }) : undefined}
+        title={mayorGasto ? 'Ir a este gasto' : undefined}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
           <div className="card-title">Mayor gasto del mes</div>
           {mayorGasto && (
-            <span className="tabular-nums" style={{ fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
-              {mayorPct.toFixed(1)}% del mes
-            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
+              <span className="tabular-nums" style={{ fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                {mayorPct.toFixed(1)}%
+              </span>
+              <ChevronRight size={14} className="kpi-nav-chevron" />
+            </div>
           )}
         </div>
         <div className="card-value">
@@ -143,8 +198,8 @@ const Dashboard = ({
         </div>
         {mayorGasto ? (
           <div style={{ marginTop: '0.6rem' }}>
-            <div style={{ width: '100%', height: '3px', background: 'rgba(255, 255, 255, 0.07)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.45rem' }}>
-              <div style={{ width: `${Math.min(100, mayorPct)}%`, height: '100%', background: '#5E6AD2', borderRadius: '999px', transition: 'width 0.5s ease' }} />
+            <div style={{ width: '100%', height: '3px', background: 'var(--border-subtle)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.45rem' }}>
+              <div style={{ width: `${Math.min(100, mayorPct)}%`, height: '100%', background: 'var(--primary)', borderRadius: '999px', transition: 'width 0.5s ease' }} />
             </div>
             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {mayorGasto.descripcion} · {(mayorGasto.categoria || 'Otros').replace(/_/g, ' ')}
@@ -160,36 +215,104 @@ const Dashboard = ({
         initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.12 }}
         className="glass-card chart-section"
       >
-        <div className="card-title" style={{ marginBottom: '0.75rem' }}>Distribución por categorías</div>
-        <div className="chart-container">
-          <svg viewBox="-21 -21 42 42" className="donut-chart">
-            {chartData.length === 0 ? (
-              <circle
-                cx="0" cy="0" r="16.5"
-                fill="none"
-                stroke="rgba(255,255,255,0.06)"
-                strokeWidth="2.6"
-              />
-            ) : (
-              chartData.map((slice, i) => {
-                const isHovered = hoveredSlice?.filterKey === slice.filterKey;
-                const isDimmed = hoveredSlice && !isHovered;
+        <div className="card-title" style={{ marginBottom: '0.85rem' }}>Distribución por categorías</div>
 
-                return (
+        <div className="premium-chart-body">
+          <div className="premium-chart-hero">
+            <div className="premium-donut-wrap">
+              <svg viewBox="-21 -21 42 42" className="premium-donut-svg">
+                {chartData.length === 0 ? (
                   <circle
-                    key={i}
-                    cx="0" cy="0" r="16.5"
+                    cx="0" cy="0" r="16"
                     fill="none"
-                    stroke={slice.color}
-                    strokeWidth={isHovered ? 3.5 : 2.6}
-                    strokeDasharray={`${slice.pct} ${100 - slice.pct}`}
-                    strokeDashoffset={slice.offset}
-                    pathLength="100"
-                    className="donut-segment"
+                    stroke="var(--border-subtle)"
+                    strokeWidth="3"
+                  />
+                ) : (
+                  chartData.map((slice, i) => {
+                    const isFocused = activeFocusSlice?.filterKey === slice.filterKey;
+                    const isDimmed = hoveredSlice && hoveredSlice.filterKey !== slice.filterKey;
+                    const hasMultiple = chartData.length > 1;
+                    const dashLen = hasMultiple ? Math.max(0.8, slice.pct - 1.2) : slice.pct;
+
+                    return (
+                      <circle
+                        key={i}
+                        cx="0" cy="0" r="16"
+                        fill="none"
+                        stroke={slice.color}
+                        strokeWidth={isFocused ? 3.8 : 3.0}
+                        strokeLinecap={hasMultiple ? 'round' : 'butt'}
+                        strokeDasharray={`${dashLen} ${100 - dashLen}`}
+                        strokeDashoffset={slice.offset}
+                        pathLength="100"
+                        className="donut-segment"
+                        style={{
+                          opacity: isDimmed ? 0.3 : 1,
+                          cursor: 'pointer'
+                        }}
+                        onMouseEnter={() => setHoveredSlice(slice)}
+                        onMouseLeave={() => setHoveredSlice(null)}
+                        onClick={() => {
+                          setCategoryFilter(categoryFilter === slice.filterKey ? 'Todas' : slice.filterKey);
+                          setSubCategoryFilter('Todas');
+                        }}
+                      />
+                    );
+                  })
+                )}
+              </svg>
+              <div className="premium-donut-center tabular-nums">
+                {activeFocusSlice ? `${activeFocusSlice.pct.toFixed(0)}%` : '0%'}
+              </div>
+            </div>
+
+            <div className="premium-spotlight">
+              <div className="premium-spotlight-label">
+                {categoryFilter !== 'Todas'
+                  ? 'Categoría filtrada'
+                  : hoveredSlice
+                    ? 'Explorando'
+                    : 'Principal del mes'}
+              </div>
+
+              {activeFocusSlice ? (
+                <>
+                  <div className="premium-spotlight-cat">
+                    <span className="legend-color" style={{ backgroundColor: activeFocusSlice.color, marginRight: 0 }} />
+                    <span>{activeFocusSlice.name}</span>
+                  </div>
+                  <div className="premium-spotlight-amount tabular-nums">
+                    ${Math.round(activeFocusSlice.value).toLocaleString('es-AR')}
+                  </div>
+                  <div className="premium-spotlight-meta tabular-nums">
+                    {activeFocusSlice.pct.toFixed(1)}% de ${Math.round(totalMes).toLocaleString('es-AR')} · {chartData.length} {chartData.length === 1 ? 'categoría' : 'categorías'}
+                  </div>
+                </>
+              ) : (
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+                  Sin gastos en este mes
+                </div>
+              )}
+            </div>
+          </div>
+
+          {chartData.length > 0 && (
+            <div className="premium-stacked-bar" aria-label="Proporción de gastos por categoría">
+              {chartData.map((slice, i) => {
+                const isSelected = categoryFilter === slice.filterKey;
+                const isDimmed = categoryFilter !== 'Todas' && !isSelected;
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    className={`premium-stacked-seg ${isSelected ? 'selected' : ''}`}
                     style={{
-                      opacity: isDimmed ? 0.3 : 1,
-                      cursor: 'pointer'
+                      flexGrow: slice.pct,
+                      backgroundColor: slice.color,
+                      opacity: isDimmed ? 0.32 : 1
                     }}
+                    title={`${slice.name}: ${slice.pct.toFixed(1)}% ($${Math.round(slice.value).toLocaleString('es-AR')})`}
                     onMouseEnter={() => setHoveredSlice(slice)}
                     onMouseLeave={() => setHoveredSlice(null)}
                     onClick={() => {
@@ -198,72 +321,61 @@ const Dashboard = ({
                     }}
                   />
                 );
-              })
-            )}
-          </svg>
+              })}
+            </div>
+          )}
 
-          <div className="chart-center-info">
-            {hoveredSlice ? (
-              <>
-                <div className="center-cat-name" style={{ color: hoveredSlice.color }}>
-                  {hoveredSlice.name}
+          <div className="premium-cat-list">
+            {chartData.map((slice, i) => {
+              const isHovered = hoveredSlice?.filterKey === slice.filterKey;
+              const isSelected = categoryFilter === slice.filterKey;
+              const isDimmed = hoveredSlice && !isHovered;
+
+              return (
+                <div
+                  key={i}
+                  className={`premium-cat-row ${isSelected ? 'selected' : ''}`}
+                  onMouseEnter={() => setHoveredSlice(slice)}
+                  onMouseLeave={() => setHoveredSlice(null)}
+                  onClick={() => {
+                    setCategoryFilter(categoryFilter === slice.filterKey ? 'Todas' : slice.filterKey);
+                    setSubCategoryFilter('Todas');
+                  }}
+                  style={{
+                    opacity: categoryFilter === 'Todas' ? (isDimmed ? 0.45 : 1) : (isSelected ? 1 : 0.42)
+                  }}
+                >
+                  <div className="premium-cat-row-top">
+                    <div className="premium-cat-left">
+                      <span
+                        className="premium-cat-dot"
+                        style={{
+                          backgroundColor: slice.color,
+                          boxShadow: `0 0 0 3px ${slice.color}24`
+                        }}
+                      />
+                      <span className="premium-cat-name">{slice.name}</span>
+                    </div>
+                    <div className="premium-cat-right tabular-nums">
+                      <span className="premium-cat-pct-pill">{slice.pct.toFixed(0)}%</span>
+                      <span className="premium-cat-amount">
+                        ${slice.value.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="premium-cat-bar-track">
+                    <div
+                      className="premium-cat-bar-fill"
+                      style={{
+                        width: `${Math.max(2, slice.pct)}%`,
+                        backgroundColor: slice.color
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="center-amount">
-                  $<CountUp end={hoveredSlice.value} duration={0.4} separator="." />
-                </div>
-                <div className="center-badge">
-                  {hoveredSlice.pct.toFixed(1)}%
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="center-cat-name">Total</div>
-                <div className="center-amount">
-                  $<CountUp end={totalMes} duration={0.9} separator="." />
-                </div>
-                <div className="center-badge">
-                  {chartData.length} {chartData.length === 1 ? 'categoría' : 'categorías'}
-                </div>
-              </>
-            )}
+              );
+            })}
           </div>
-        </div>
-
-        <div className="chart-legend">
-          {chartData.map((slice, i) => {
-            const isHovered = hoveredSlice?.filterKey === slice.filterKey;
-            const isSelected = categoryFilter === slice.filterKey;
-            const isDimmed = hoveredSlice && !isHovered;
-
-            return (
-              <div
-                className={`legend-item ${isSelected ? 'selected' : ''}`}
-                key={i}
-                onMouseEnter={() => setHoveredSlice(slice)}
-                onMouseLeave={() => setHoveredSlice(null)}
-                onClick={() => {
-                  setCategoryFilter(categoryFilter === slice.filterKey ? 'Todas' : slice.filterKey);
-                  setSubCategoryFilter('Todas');
-                }}
-                style={{
-                  opacity: categoryFilter === 'Todas' ? (isDimmed ? 0.35 : 1) : (isSelected ? 1 : 0.35)
-                }}
-              >
-                <div className="legend-name">
-                  <span className="legend-color" style={{ backgroundColor: slice.color }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{slice.name}</span>
-                </div>
-                <div className="tabular-nums" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
-                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', minWidth: '32px', textAlign: 'right' }}>
-                    {slice.pct.toFixed(0)}%
-                  </span>
-                  <span style={{ fontWeight: 500, color: 'var(--text-main)', minWidth: '72px', textAlign: 'right' }}>
-                    ${slice.value.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </motion.div>
 
@@ -277,7 +389,7 @@ const Dashboard = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="secondary"
+            className="secondary desktop-only"
             title="Descargar gastos del mes en CSV"
             style={{ height: '30px', padding: '0 0.7rem', fontSize: '0.75rem' }}
           >
@@ -287,76 +399,92 @@ const Dashboard = ({
 
         {/* Compact Single-Row Filter Toolbar (h-9) */}
         <div className="filter-toolbar">
-          <div className="filter-search-wrap">
-            <Search size={13} color="#71717A" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-            <input
-              type="text"
-              className="filter-input"
-              placeholder="Buscar gasto o destinatario..."
-              value={searchQuery}
-              onChange={e => setSearchQuery && setSearchQuery(e.target.value)}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery && setSearchQuery('')}
-                title="Limpiar búsqueda"
-                style={{ position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#71717A', cursor: 'pointer', display: 'flex' }}
-              >
-                <X size={13} />
-              </button>
-            )}
+          <div className="filter-search-row">
+            <div className="filter-search-wrap">
+              <Search size={13} color="var(--text-muted)" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+              <input
+                type="text"
+                className="filter-input"
+                placeholder="Buscar gasto o destinatario..."
+                value={searchQuery}
+                onChange={e => setSearchQuery && setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery && setSearchQuery('')}
+                  title="Limpiar búsqueda"
+                  style={{ position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex' }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`secondary mobile-only mobile-filter-toggle ${showMobileFilters || activeSelectFiltersCount > 0 ? 'active' : ''}`}
+              onClick={() => setShowMobileFilters(prev => !prev)}
+            >
+              <SlidersHorizontal size={14} />
+              <span>Filtrar</span>
+              {activeSelectFiltersCount > 0 && (
+                <span className="mobile-filter-badge">{activeSelectFiltersCount}</span>
+              )}
+            </button>
           </div>
 
-          <select
-            className="filter-select"
-            value={categoryFilter}
-            onChange={e => {
-              setCategoryFilter(e.target.value);
-              setSubCategoryFilter('Todas');
-            }}
-            title="Categoría"
-          >
-            <option value="Todas">Categoría: Todas</option>
-            {uniqueCategories.map(cat => (
-              <option key={cat} value={cat}>{cat.replace(/_/g, ' ')}</option>
-            ))}
-          </select>
+          <div className={`filter-selects-group ${showMobileFilters ? 'mobile-open' : ''}`}>
+            <select
+              className="filter-select"
+              value={categoryFilter}
+              onChange={e => {
+                setCategoryFilter(e.target.value);
+                setSubCategoryFilter('Todas');
+              }}
+              title="Categoría"
+            >
+              <option value="Todas">Categoría: Todas</option>
+              {uniqueCategories.map(cat => (
+                <option key={cat} value={cat}>{cat.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
 
-          <select
-            className="filter-select"
-            value={subCategoryFilter}
-            onChange={e => setSubCategoryFilter(e.target.value)}
-            title="Subcategoría"
-            disabled={uniqueSubCategories.length === 0}
-          >
-            <option value="Todas">Subcategoría: Todas</option>
-            {uniqueSubCategories.map(subcat => (
-              <option key={subcat} value={subcat}>{subcat.replace(/_/g, ' ')}</option>
-            ))}
-          </select>
+            <select
+              className="filter-select"
+              value={subCategoryFilter}
+              onChange={e => setSubCategoryFilter(e.target.value)}
+              title="Subcategoría"
+              disabled={uniqueSubCategories.length === 0}
+            >
+              <option value="Todas">Subcategoría: Todas</option>
+              {uniqueSubCategories.map(subcat => (
+                <option key={subcat} value={subcat}>{subcat.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
 
-          <select
-            className="filter-select"
-            value={paymentMethodFilter}
-            onChange={e => setPaymentMethodFilter(e.target.value)}
-            title="Método de Pago"
-          >
-            <option value="Todos">Pago: Todos</option>
-            <option value="Debito_Efectivo">Débito / Efectivo</option>
-            <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
-          </select>
+            <select
+              className="filter-select"
+              value={paymentMethodFilter}
+              onChange={e => setPaymentMethodFilter(e.target.value)}
+              title="Método de Pago"
+            >
+              <option value="Todos">Pago: Todos</option>
+              <option value="Debito_Efectivo">Débito / Efectivo</option>
+              <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
+            </select>
 
-          <select
-            className="filter-select"
-            value={sortBy}
-            onChange={e => setSortBy && setSortBy(e.target.value)}
-            title="Ordenar"
-          >
-            <option value="date_desc">Fecha ↓</option>
-            <option value="amount_desc">Monto ↓</option>
-            <option value="amount_asc">Monto ↑</option>
-          </select>
+            <select
+              className="filter-select"
+              value={sortBy}
+              onChange={e => setSortBy && setSortBy(e.target.value)}
+              title="Ordenar"
+            >
+              <option value="date_desc">Fecha ↓</option>
+              <option value="amount_desc">Monto ↓</option>
+              <option value="amount_asc">Monto ↑</option>
+            </select>
+          </div>
         </div>
 
         {hasActiveFilters && (
@@ -404,7 +532,8 @@ const Dashboard = ({
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.15 }}
-                    className="expense-row"
+                    id={`expense-row-${g.id}`}
+                    className={`expense-row ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
                     key={g.id}
                   >
                     <div className="expense-row-left">

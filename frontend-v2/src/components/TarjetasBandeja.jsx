@@ -601,16 +601,16 @@ const TarjetasBandeja = ({
   return (
     <main style={{ marginTop: '1.5rem' }}>
       {/* Header del Centro de Tarjetas */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '1rem', flexWrap: 'wrap' }}>
+      <div className="tarjetas-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
           <h2 style={{ fontSize: '1.15rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
-            <CreditCard size={18} color="#A1A1AA" /> Centro de Tarjetas y Cuotas
+            <CreditCard size={18} color="var(--text-secondary)" /> Centro de Tarjetas y Cuotas
           </h2>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.2rem' }}>
+          <p className="tarjetas-subtitle" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.2rem' }}>
             Gestioná tus tarjetas (Macro, Santander, Mercado Pago, etc.), cierres, vencimientos y proyección de cuotas.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="tarjetas-header-actions" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="secondary"
@@ -674,7 +674,7 @@ const TarjetasBandeja = ({
       <div className="bento-grid" style={{ marginTop: 0 }}>
         {/* Resumen Banner */}
         <div className="glass-card" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+          <div className="tarjetas-summary-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
                 {selectedCardObj ? (
@@ -685,12 +685,14 @@ const TarjetasBandeja = ({
               </div>
 
               {activeBannerCard ? (
-                <div className="tabular-nums" style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <Clock size={13} color="#A1A1AA" />
-                    Cierre: <b style={{ color: 'var(--text-main)' }}>{formatYmdFull(activeBannerCard.fecha_cierre)}</b>
+                <div className="tabular-nums tarjetas-dates-grid" style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  <span className="tarjetas-date-cell" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--text-muted)' }}>
+                      <Clock size={13} color="var(--text-secondary)" /> Cierre:
+                    </span>
+                    <b style={{ color: 'var(--text-main)' }}>{formatYmdFull(activeBannerCard.fecha_cierre)}</b>
                     {isCurrentCalendarMonth && bannerClosure && (
-                      <span style={{ color: bannerClosure.isClosed ? '#F87171' : '#86EFAC', fontSize: '0.74rem' }}>
+                      <span style={{ color: bannerClosure.isClosed ? 'var(--danger)' : 'var(--success)', fontSize: '0.74rem' }}>
                         ({bannerClosure.isClosed
                           ? 'ya cerró'
                           : bannerClosure.days === 0
@@ -699,9 +701,11 @@ const TarjetasBandeja = ({
                       </span>
                     )}
                   </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <Calendar size={13} color="#A1A1AA" />
-                    Vence pago: <b style={{ color: 'var(--text-main)' }}>{formatYmdFull(activeBannerCard.fecha_vencimiento)}</b>
+                  <span className="tarjetas-date-cell" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--text-muted)' }}>
+                      <Calendar size={13} color="var(--text-secondary)" /> Vence:
+                    </span>
+                    <b style={{ color: 'var(--text-main)' }}>{formatYmdFull(activeBannerCard.fecha_vencimiento)}</b>
                   </span>
                   {selectedCardObj && (
                     <button
@@ -719,8 +723,8 @@ const TarjetasBandeja = ({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
-              <div style={{ textAlign: 'right' }}>
+            <div className="tarjetas-summary-right" style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
+              <div className="tarjetas-total-block" style={{ textAlign: 'right' }}>
                 <div className="card-title" style={{ justifyContent: 'flex-end' }}>
                   {selectedCardObj ? `Total ${selectedCardObj.nombre}` : 'Total proyectado del mes'}
                 </div>
@@ -732,7 +736,7 @@ const TarjetasBandeja = ({
               {isCurrentCalendarMonth && !isAlreadyPaid && (
                 <button
                   type="button"
-                  className="primary"
+                  className="primary tarjetas-pay-btn"
                   style={{ height: '38px', padding: '0 1.15rem' }}
                   onClick={handleLiquidarMes}
                   disabled={isLiquidating}
@@ -743,7 +747,7 @@ const TarjetasBandeja = ({
               )}
 
               {(isAlreadyPaid || (!isCurrentCalendarMonth && selectedMonth < today.getMonth() && selectedYear <= today.getFullYear())) && (
-                <div style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', color: '#4ADE80', background: 'rgba(34, 197, 94, 0.12)', borderRadius: '999px', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <div style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', color: 'var(--success)', background: 'rgba(34, 197, 94, 0.12)', borderRadius: '999px', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                   <CheckCircle2 size={14} /> Período Cerrado
                 </div>
               )}

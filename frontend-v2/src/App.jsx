@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, FileText, Settings, Lock, RefreshCw, Plus } from 'lucide-react';
+import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, FileText, Settings, Lock, RefreshCw, Plus, MoreHorizontal, LayoutDashboard, CreditCard, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import './index.css';
 
@@ -43,6 +43,7 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('date_desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const lastFetchRef = useRef(0);
 
   const fetchMonthlyStats = async (targetDate = currentDate) => {
@@ -409,6 +410,8 @@ function App() {
   
   const monthName = currentDate.toLocaleDateString('es-AR', { month: 'long' });
   const capitalizedMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
+  const shortMonthRaw = currentDate.toLocaleDateString('es-AR', { month: 'short' }).replace('.', '');
+  const shortMonth = shortMonthRaw.charAt(0).toUpperCase() + shortMonthRaw.slice(1);
 
   const normText = (str) => (str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
@@ -457,7 +460,8 @@ function App() {
           <div className="brand-mark">
             <Wallet size={16} />
           </div>
-          <h1>Mi Billetera Virtual</h1>
+          <h1 className="desktop-only">Mi Billetera Virtual</h1>
+          <h1 className="mobile-only">Mis Finanzas</h1>
           {currentUser && (
             <span className="user-header-pill" title={`Sesión de @${currentUser.username}`}>
               {currentUser.display_name || currentUser.username}
@@ -465,7 +469,7 @@ function App() {
           )}
         </div>
 
-        <div className="segmented-control" role="tablist" aria-label="Vista principal">
+        <div className="segmented-control header-segmented" role="tablist" aria-label="Vista principal">
           <button
             type="button"
             className={`segmented-btn ${currentTab === 'dashboard' ? 'active' : ''}`}
@@ -496,7 +500,9 @@ function App() {
               <ChevronLeft size={15} />
             </button>
             <div className="month-picker-label">
-              {capitalizedMonth} <span style={{ color: 'var(--text-muted)' }}>{currentDate.getFullYear()}</span>
+              <span className="desktop-only">{capitalizedMonth}</span>
+              <span className="mobile-only">{shortMonth}</span>{' '}
+              <span style={{ color: 'var(--text-muted)' }}>{currentDate.getFullYear()}</span>
             </div>
             <button
               type="button"
@@ -510,11 +516,21 @@ function App() {
 
           <button
             type="button"
-            className="primary"
+            className="primary desktop-only"
             onClick={() => setIsCreating(true)}
           >
             <Plus size={15} />
             <span>Nuevo Gasto</span>
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn mobile-only mobile-menu-trigger"
+            onClick={() => setIsMobileMenuOpen(true)}
+            title="Más opciones"
+            aria-label="Menú de opciones"
+          >
+            <MoreHorizontal size={18} />
           </button>
 
           <div className="header-tools">
@@ -625,7 +641,130 @@ function App() {
           categoryTotalsMap={categoryTotalsMap}
           categoriasConfig={categoriasConfig}
           onOpenBudgets={() => setIsBudgetModalOpen(true)}
+          onOpenTarjetas={() => {
+            setCurrentTab('tarjetas');
+            fetchCuotas();
+          }}
         />
+      )}
+
+      <nav className="mobile-bottom-nav mobile-only" aria-label="Navegación principal móvil">
+        <button
+          type="button"
+          className={`mobile-nav-item ${currentTab === 'dashboard' ? 'active' : ''}`}
+          onClick={() => setCurrentTab('dashboard')}
+        >
+          <LayoutDashboard size={20} />
+          <span>Dashboard</span>
+        </button>
+
+        <button
+          type="button"
+          className="mobile-fab-btn"
+          onClick={() => setIsCreating(true)}
+          aria-label="Nuevo Gasto"
+          title="Nuevo Gasto"
+        >
+          <Plus size={22} strokeWidth={2.5} />
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-item ${currentTab === 'tarjetas' ? 'active' : ''}`}
+          onClick={() => {
+            setCurrentTab('tarjetas');
+            fetchCuotas();
+          }}
+        >
+          <CreditCard size={20} />
+          <span>Tarjetas</span>
+        </button>
+      </nav>
+
+      {isMobileMenuOpen && (
+        <div
+          className="action-sheet-overlay mobile-only"
+          onClick={() => setIsMobileMenuOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Herramientas"
+        >
+          <div className="action-sheet-container" onClick={e => e.stopPropagation()}>
+            <div className="action-sheet-group">
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); setIsAiModalOpen(true); }}
+              >
+                <Sparkles size={18} />
+                <span>Análisis IA</span>
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); setIsScanModalOpen(true); }}
+              >
+                <FileText size={18} />
+                <span>Escanear Resumen</span>
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); setIsReminderModalOpen(true); }}
+              >
+                <Bell size={18} />
+                <span>Recordatorios</span>
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); handleExportCsv(); }}
+              >
+                <Download size={18} />
+                <span>Exportar CSV</span>
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); refreshAllData(true); }}
+                disabled={isRefreshing}
+              >
+                <RefreshCw size={18} className={isRefreshing ? 'spin' : ''} />
+                <span>Actualizar datos</span>
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
+                onClick={() => { setIsMobileMenuOpen(false); setIsConfigModalOpen(true); }}
+              >
+                <Settings size={18} />
+                <span>Configuración y Categorías</span>
+              </button>
+              {getIsAuthenticated() && (
+                <button
+                  type="button"
+                  className="action-sheet-item danger"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    logoutUser();
+                    setIsAuthenticated(false);
+                  }}
+                >
+                  <Lock size={18} />
+                  <span>Bloquear sesión</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="action-sheet-cancel"
+              onClick={() => setIsMobileMenuOpen(false)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
       )}
 
       {isCreating && (

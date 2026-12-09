@@ -496,7 +496,7 @@ export default function ConfigModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <div className="config-header-tabs-wrap" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <div className="segmented-control" role="tablist">
               <button
                 type="button"
@@ -532,6 +532,62 @@ export default function ConfigModal({
         {/* TAB 1: CATEGORÍAS */}
         {activeTab === 'categorias' && (
           <div className="config-master-detail-body">
+            {/* Mobile Horizontal Category Pill Selector */}
+            <div className="mobile-only config-mobile-cats">
+              <div className="config-mobile-cat-pills">
+                {localCats.map(cat => {
+                  const isActive = selectedCatId === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`config-mobile-cat-pill ${isActive ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedCatId(cat.id);
+                        setIsEditingCat(false);
+                        setIsConfirmingDelete(false);
+                      }}
+                    >
+                      <span>{cat.label}</span>
+                      <span className="tabular-nums" style={{ opacity: isActive ? 0.85 : 0.65, fontSize: '0.7rem' }}>
+                        {cat.subcategorias?.length || 0}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="config-mobile-cat-pill add"
+                  onClick={() => setIsCreatingCat(prev => !prev)}
+                >
+                  <Plus size={13} />
+                  <span>Nueva</span>
+                </button>
+              </div>
+
+              {isCreatingCat && (
+                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                  <input
+                    ref={newCatInputRef}
+                    placeholder="Nombre de la nueva categoría..."
+                    value={newCatName}
+                    onChange={e => setNewCatName(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') handleAddCat();
+                      if (e.key === 'Escape') setIsCreatingCat(false);
+                    }}
+                    className="config-add-subcat-input"
+                  />
+                  <button type="button" className="cat-tool-btn success" onClick={handleAddCat} title="Crear">
+                    <Check size={16} />
+                  </button>
+                  <button type="button" className="cat-tool-btn" onClick={() => { setIsCreatingCat(false); setNewCatName(''); }} title="Cancelar">
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="config-sidebar">
               <div className="config-sidebar-search">
                 <Search size={13} color="var(--text-muted)" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
