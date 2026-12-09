@@ -6,6 +6,12 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const express = require('express'); 
 const cors = require('cors');       
 const { appendGastoToSheets } = require('./googleSheets');
+const {
+  escapeHtml,
+  extractRulePattern,
+  saveRuleSuggestion,
+  promoteSuggestionToRule
+} = require('./services/rules.service');
 
 // Configuración de variables de entorno
 const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -185,8 +191,30 @@ const initDB = async () => {
       );
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reglas_categorizacion (
+        id SERIAL PRIMARY KEY,
+        patron VARCHAR(150) UNIQUE NOT NULL,
+        descripcion_override TEXT,
+        categoria VARCHAR(100) NOT NULL,
+        subcategoria VARCHAR(100) DEFAULT 'Otros',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reglas_sugerencias (
+        gasto_id INTEGER PRIMARY KEY REFERENCES gastos(id) ON DELETE CASCADE,
+        patron VARCHAR(150) NOT NULL,
+        descripcion TEXT,
+        categoria VARCHAR(100) NOT NULL,
+        subcategoria VARCHAR(100) DEFAULT 'Otros',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     dbReady = true;
-    console.log('✅ Base de datos inicializada: tablas listas (incluye "webhook_events", "telegram_pending_edits" y "presupuestos").');
+    console.log('✅ Base de datos inicializada: tablas listas (incluye reglas de categorización).');
   } catch (error) {
     dbReady = false;
     console.error('❌ Error al inicializar la base de datos:', error);
@@ -689,14 +717,15 @@ const enviarCSVGastosPorTelegram = async (chatId, mes, anio) => {
   );
 };
 
-// Helper para descargar nota de voz de Telegram como base64
-const downloadTelegramVoiceBase64 = async (fileId) => {
+// Helper para descargar archivos de Telegram (voz, fotos) como base64
+const downloadTelegramFileBase64 = async (fileId) => {
   const fileLink = await bot.getFileLink(fileId);
   const fetchFn = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default;
   const response = await fetchFn(fileLink);
   const arrayBuffer = await response.arrayBuffer();
   return Buffer.from(arrayBuffer).toString('base64');
 };
+const downloadTelegramVoiceBase64 = downloadTelegramFileBase64;
 
 // Categoriza y limpia la descripción cuando el usuario aclara de qué fue un gasto o transferencia
 const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null) => {
@@ -799,10 +828,30 @@ const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceB
   const subLimpia = (gastoActualizado.subcategoria || 'Otros').replace(/_/g, ' ');
   const montoNum = parseFloat(gastoActualizado.monto || 0);
 
+  const patron = extractRulePattern(gastoActual.descripcion);
+  let replyMarkup;
+  if (patron) {
+    await saveRuleSuggestion(pool, {
+      gastoId,
+      patron,
+      descripcion: gastoActualizado.descripcion,
+      categoria: gastoActualizado.categoria,
+      subcategoria: gastoActualizado.subcategoria
+    }).catch(() => {});
+    replyMarkup = {
+      inline_keyboard: [[
+        { text: '🧠 Recordar para próximas veces', callback_data: `remember_rule_${gastoId}` }
+      ]]
+    };
+  }
+
   return bot.sendMessage(
     chatId,
-    `✅ <b>Gasto categorizado</b>\n📝 <b>Detalle:</b> ${gastoActualizado.descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`,
-    { parse_mode: 'HTML' }
+    `✅ <b>Gasto categorizado</b>\n📝 <b>Detalle:</b> ${escapeHtml(gastoActualizado.descripcion)}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`,
+    {
+      parse_mode: 'HTML',
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+    }
   );
 };
 
@@ -828,6 +877,8 @@ bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text || '';
   const voice = msg.voice;
+  const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+  const caption = (msg.caption || '').trim();
 
   if (!(await isTelegramUserAuthorized(chatId))) {
     console.warn(`⛔ Acceso rechazado en Telegram para chat_id=${chatId}`);
@@ -844,11 +895,18 @@ bot.on('message', async (msg) => {
     } catch (e) {}
   }
 
-  if (!text && !voice) return;
-  console.log(`📩 [Telegram] Mensaje de ${chatId}:`, text ? `"${text}"` : '[Nota de voz]');
+  if (!text && !voice && !photo) return;
+  console.log(
+    `📩 [Telegram] Mensaje de ${chatId}:`,
+    text ? `"${text}"` : (photo ? `[Foto de ticket${caption ? `: "${caption}"` : ''}]` : '[Nota de voz]')
+  );
 
   if (text.startsWith('/start')) {
-    return bot.sendMessage(chatId, '¡Hola! Soy tu bot de gastos. Escríbeme qué gastaste (ej: "Gasté 5000 en el kiosco") o mándame un audio, y lo guardaré limpio en tu base de datos.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /hoy - Ver gastos del día\n• /deshacer - Borrar el último gasto', { parse_mode: 'HTML' });
+    return bot.sendMessage(
+      chatId,
+      '¡Hola! Soy tu bot de gastos. Mandame un texto (ej: "Gasté 5000 en el kiosco"), un audio o una <b>foto de un ticket</b>, y lo guardo al toque en tu base de datos.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /hoy - Ver gastos del día\n• /ultimos - Ver últimos 8 gastos (con edición rápida)\n• /sin_categorizar - Ver gastos pendientes en "Otros"\n• /tarjeta - Resumen proyectado del cierre de tarjeta\n• /reglas - Ver o borrar reglas automáticas\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /deshacer - Borrar el último gasto',
+      { parse_mode: 'HTML' }
+    );
   }
 
   if (text.startsWith('/exportar')) {
@@ -994,8 +1052,232 @@ bot.on('message', async (msg) => {
     return bot.sendMessage(chatId, '✖️ Edición cancelada.');
   }
 
+  if (text.startsWith('/sin_categorizar')) {
+    try {
+      const resSinCat = await pool.query(
+        `SELECT id, monto, descripcion, fecha
+         FROM gastos
+         WHERE chat_id = $1 AND categoria = 'Otros'
+         ORDER BY fecha DESC
+         LIMIT 10;`,
+        [chatId]
+      );
+      if (resSinCat.rows.length === 0) {
+        return bot.sendMessage(chatId, '✅ <b>¡Todo limpio!</b> No tenés gastos sin categorizar.', { parse_mode: 'HTML' });
+      }
+
+      const lines = [];
+      const keyboard = [];
+      resSinCat.rows.forEach((g) => {
+        const montoNum = parseFloat(g.monto || 0);
+        const f = g.fecha
+          ? new Date(g.fecha).toLocaleDateString('es-AR', {
+              timeZone: 'America/Argentina/Buenos_Aires',
+              day: '2-digit',
+              month: '2-digit'
+            })
+          : '--/--';
+        const desc = g.descripcion || 'Sin descripción';
+        const shortDesc = desc.length > 28 ? `${desc.slice(0, 27)}…` : desc;
+        lines.push(`• <code>${f}</code> · <b>$${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}</b> · ${escapeHtml(desc)}`);
+        keyboard.push([
+          {
+            text: `✏️ $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} · ${shortDesc}`,
+            callback_data: `edit_gasto_${g.id}`
+          }
+        ]);
+      });
+
+      return bot.sendMessage(
+        chatId,
+        `🏷️ <b>Gastos sin categorizar (${resSinCat.rows.length}):</b>\n\n${lines.join('\n')}\n\n<i>Tocá uno para editarlo o categorizarlo rápido:</i>`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: keyboard }
+        }
+      );
+    } catch (error) {
+      console.error('Error en /sin_categorizar:', error);
+      return bot.sendMessage(chatId, '❌ Hubo un error al buscar tus gastos sin categorizar.');
+    }
+  }
+
+  if (text.startsWith('/ultimos')) {
+    try {
+      const resUlt = await pool.query(
+        `SELECT id, monto, descripcion, categoria, metodo_pago, fecha
+         FROM gastos
+         WHERE chat_id = $1
+         ORDER BY fecha DESC
+         LIMIT 8;`,
+        [chatId]
+      );
+      if (resUlt.rows.length === 0) {
+        return bot.sendMessage(chatId, 'No tenés gastos registrados todavía.');
+      }
+
+      const lines = [];
+      const buttons = [];
+      resUlt.rows.forEach((g) => {
+        const montoNum = parseFloat(g.monto || 0);
+        const f = g.fecha
+          ? new Date(g.fecha).toLocaleDateString('es-AR', {
+              timeZone: 'America/Argentina/Buenos_Aires',
+              day: '2-digit',
+              month: '2-digit'
+            })
+          : '--/--';
+        const emoji = getCategoryEmoji(g.categoria);
+        const catLimpia = (g.categoria || 'Otros').replace(/_/g, ' ');
+        const iconoPago = g.metodo_pago === 'Tarjeta_Credito' ? '💳' : '💵';
+        const desc = g.descripcion || 'Gasto';
+        const shortDesc = desc.length > 16 ? `${desc.slice(0, 15)}…` : desc;
+        lines.push(`• <code>${f}</code> ${emoji} <b>$${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}</b> ${iconoPago} · ${escapeHtml(desc)} (<i>${catLimpia}</i>)`);
+        buttons.push({
+          text: `✏️ $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ${shortDesc}`,
+          callback_data: `edit_gasto_${g.id}`
+        });
+      });
+
+      const keyboard = [];
+      for (let i = 0; i < buttons.length; i += 2) {
+        keyboard.push(buttons.slice(i, i + 2));
+      }
+
+      return bot.sendMessage(
+        chatId,
+        `🧾 <b>Últimos ${resUlt.rows.length} gastos:</b>\n\n${lines.join('\n')}`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: keyboard }
+        }
+      );
+    } catch (error) {
+      console.error('Error en /ultimos:', error);
+      return bot.sendMessage(chatId, '❌ Hubo un error al obtener tus últimos gastos.');
+    }
+  }
+
+  if (text.startsWith('/tarjeta')) {
+    try {
+      const [configRes, cuotasRes, subsRes, onePayRes] = await Promise.all([
+        pool.query("SELECT TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento FROM tarjeta_config LIMIT 1;"),
+        pool.query(`
+          SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.numero_cuota, c.descripcion, c.cuotas_totales
+          FROM cuotas_tarjeta ct
+          JOIN compras_tarjeta c ON ct.compra_id = c.id
+          WHERE ct.estado = 'Pendiente'
+          ORDER BY c.id, ct.numero_cuota ASC;
+        `),
+        pool.query('SELECT id, descripcion, monto FROM suscripciones ORDER BY monto DESC;'),
+        pool.query(`
+          SELECT COALESCE(SUM(monto), 0) as total, COUNT(*) as cantidad
+          FROM gastos
+          WHERE chat_id = $1
+            AND metodo_pago = 'Tarjeta_Credito'
+            AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(month from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
+            AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(year from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'));
+        `, [chatId])
+      ]);
+
+      let msgCard = `💳 <b>Resumen Proyectado de Tarjeta</b>\n\n`;
+
+      if (configRes.rows.length > 0 && configRes.rows[0].fecha_cierre) {
+        const { fecha_cierre, fecha_vencimiento } = configRes.rows[0];
+        const arTodayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+        const todayMs = new Date(`${arTodayStr}T00:00:00-03:00`).getTime();
+        const cierreMs = new Date(`${fecha_cierre}T00:00:00-03:00`).getTime();
+        const diffDays = Math.round((cierreMs - todayMs) / (1000 * 60 * 60 * 24));
+        const formatAR = (ymd) => {
+          const [y, m, d] = ymd.split('-');
+          return `${d}/${m}/${y}`;
+        };
+        let diasTxt = '';
+        if (!Number.isNaN(diffDays)) {
+          if (diffDays > 0) diasTxt = ` (en ${diffDays} día${diffDays === 1 ? '' : 's'})`;
+          else if (diffDays === 0) diasTxt = ' (¡cierra hoy!)';
+          else diasTxt = ` (cerró hace ${Math.abs(diffDays)} día${Math.abs(diffDays) === 1 ? '' : 's'})`;
+        }
+        msgCard += `📅 <b>Cierre:</b> ${formatAR(fecha_cierre)}${diasTxt}\n`;
+        if (fecha_vencimiento) {
+          msgCard += `🗓️ <b>Vencimiento:</b> ${formatAR(fecha_vencimiento)}\n`;
+        }
+        msgCard += `\n`;
+      }
+
+      const cuotas = cuotasRes.rows || [];
+      const totalCuotas = cuotas.reduce((acc, c) => acc + parseFloat(c.monto || 0), 0);
+      msgCard += `🔢 <b>Cuotas activas (${cuotas.length}):</b> $${totalCuotas.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n`;
+      cuotas.slice(0, 5).forEach((c) => {
+        msgCard += `  • ${escapeHtml(c.descripcion)} (${c.numero_cuota}/${c.cuotas_totales}): $${parseFloat(c.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n`;
+      });
+      if (cuotas.length > 5) {
+        msgCard += `  • <i>...y ${cuotas.length - 5} cuota(s) más</i>\n`;
+      }
+
+      const subs = subsRes.rows || [];
+      const totalSubs = subs.reduce((acc, s) => acc + parseFloat(s.monto || 0), 0);
+      msgCard += `\n🔁 <b>Suscripciones (${subs.length}):</b> $${totalSubs.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n`;
+
+      const totalProyectado = totalCuotas + totalSubs;
+      msgCard += `\n💰 <b>Total próximo cierre (Cuotas + Subs):</b> $${totalProyectado.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
+
+      const onePayTotal = parseFloat(onePayRes.rows[0]?.total || 0);
+      const onePayCount = parseInt(onePayRes.rows[0]?.cantidad || 0, 10);
+      if (onePayCount > 0) {
+        msgCard += `\n🧾 <b>Consumos en 1 pago este mes (${onePayCount}):</b> $${onePayTotal.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
+      }
+
+      return bot.sendMessage(chatId, msgCard, { parse_mode: 'HTML' });
+    } catch (error) {
+      console.error('Error en /tarjeta:', error);
+      return bot.sendMessage(chatId, '❌ Hubo un error al consultar el resumen de tu tarjeta.');
+    }
+  }
+
+  if (text.startsWith('/reglas')) {
+    try {
+      const rulesRes = await pool.query(
+        'SELECT id, patron, descripcion_override, categoria, subcategoria FROM reglas_categorizacion ORDER BY id DESC LIMIT 20;'
+      );
+      if (rulesRes.rows.length === 0) {
+        return bot.sendMessage(
+          chatId,
+          '🧠 <b>Todavía no tenés reglas automáticas.</b>\n\nCuando edites o categorices una transferencia o gasto de Ualá, tocá <i>"🧠 Recordar para próximas veces"</i> y las futuras operaciones iguales se categorizarán solas.',
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      const lines = [];
+      const keyboard = [];
+      rulesRes.rows.forEach((r) => {
+        const emoji = getCategoryEmoji(r.categoria);
+        const catLimpia = (r.categoria || 'Otros').replace(/_/g, ' ');
+        const subLimpia = (r.subcategoria || 'Otros').replace(/_/g, ' ');
+        const overrideTxt = r.descripcion_override ? ` → <i>${escapeHtml(r.descripcion_override)}</i>` : '';
+        const shortPatron = r.patron.length > 22 ? `${r.patron.slice(0, 21)}…` : r.patron;
+        lines.push(`• <code>${escapeHtml(r.patron)}</code>${overrideTxt}\n  ${emoji} ${catLimpia} → ${subLimpia}`);
+        keyboard.push([
+          { text: `🗑️ Borrar "${shortPatron}"`, callback_data: `del_rule_${r.id}` }
+        ]);
+      });
+
+      return bot.sendMessage(
+        chatId,
+        `🧠 <b>Reglas automáticas activas (${rulesRes.rows.length}):</b>\n\n${lines.join('\n\n')}`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: keyboard }
+        }
+      );
+    } catch (error) {
+      console.error('Error en /reglas:', error);
+      return bot.sendMessage(chatId, '❌ Hubo un error al obtener tus reglas automáticas.');
+    }
+  }
+
   // --- EDICIÓN / CATEGORIZACIÓN DE GASTO EXISTENTE (Reply al mensaje o botón "Editar / Categorizar") ---
-  if (!text.startsWith('/')) {
+  if (!text.startsWith('/') && (text || voice)) {
     try {
       let targetEdit = null;
 
@@ -1047,7 +1329,7 @@ bot.on('message', async (msg) => {
 
     if (voice) {
       bot.sendMessage(chatId, '🎙️ Procesando audio...');
-      const base64Audio = await downloadTelegramVoiceBase64(voice.file_id);
+      const base64Audio = await downloadTelegramFileBase64(voice.file_id);
 
       for (const modelName of MODEL_CANDIDATES) {
         try {
@@ -1067,6 +1349,43 @@ bot.on('message', async (msg) => {
           if (data) break;
         } catch (err) {
           console.warn(`[Audio] Modelo ${modelName} falló:`, err.message);
+        }
+      }
+    } else if (photo) {
+      bot.sendMessage(chatId, '🧾 Analizando ticket...');
+      const base64Img = await downloadTelegramFileBase64(photo.file_id);
+      const captionHint = caption ? ` Comentario del usuario sobre la foto: "${caption}".` : '';
+      const photoPrompt = `Analizá esta foto de un ticket, factura o comprobante de compra en Argentina.${captionHint}
+Extraé el gasto al JSON solicitado usando el TOTAL FINAL abonado.
+Reglas clave:
+- Si el ticket tiene fecha visible (en Argentina DD/MM/YYYY o DD/MM/YY), convertila a "YYYY-MM-DD" en el campo "fecha"; si no se ve o es de hoy, usá null.
+- Usá el nombre real del comercio en "descripcion" (2 a 5 palabras, primera letra en mayúscula).
+- Elegí "categoria" y "subcategoria" estrictamente de tus categorías disponibles.
+- Si menciona pago en cuotas con tarjeta de crédito, usá "metodo_pago": "Tarjeta_Credito" y el número en "cuotas"; si no, "Debito_Efectivo" y 1 cuota.
+- Si es un comprobante ilegible o no corresponde a un gasto, devolvé {"error":"no_ticket"}.
+Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
+
+      for (const modelName of MODEL_CANDIDATES) {
+        try {
+          const dynamicModel = await getGeminiModel(modelName);
+          const geminiResult = await dynamicModel.generateContent([
+            {
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: base64Img
+              }
+            },
+            { text: photoPrompt }
+          ]);
+          let jsonText = geminiResult.response.text();
+          jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
+          data = JSON.parse(jsonText);
+          if (data) {
+            console.log(`✅ Ticket procesado por ${modelName}:`, JSON.stringify(data));
+            break;
+          }
+        } catch (err) {
+          console.warn(`[Foto Ticket] Modelo ${modelName} falló:`, err.message);
         }
       }
     } else {
@@ -1099,6 +1418,13 @@ bot.on('message', async (msg) => {
     }
 
     if (!data || data.error) {
+      if (photo) {
+        return bot.sendMessage(
+          chatId,
+          '🧾 <b>No pude leer el ticket con claridad.</b>\n\n💡 <i>Probá mandar una foto más nítida del total, o agregale el monto en el comentario de la foto (ej: <code>15400 supermercado</code>).</i>',
+          { parse_mode: 'HTML' }
+        );
+      }
       return bot.sendMessage(chatId, '🤔 <b>No entendí eso como un gasto.</b>\n\n💡 <i>Podés escribir de forma simple, por ejemplo:</i>\n• <code>50000 arreglo caño de agua</code>\n• <code>50k nafta</code>\n• <code>3500 almuerzo</code>\n• <code>ayer 15k supermercado</code>', { parse_mode: 'HTML' });
     }
 
@@ -1551,14 +1877,65 @@ bot.on('callback_query', async (query) => {
       const gastoActualizado = updRes.rows[0];
       await actualizarTarjetaOriginalTelegram(chatId, sourceMessageId, gastoActualizado);
 
+      const patron = extractRulePattern(gastoActualizado.descripcion);
+      let replyMarkup;
+      if (patron) {
+        await saveRuleSuggestion(pool, {
+          gastoId,
+          patron,
+          descripcion: null,
+          categoria: selectedCat.id,
+          subcategoria
+        }).catch(() => {});
+        replyMarkup = {
+          inline_keyboard: [[
+            { text: '🧠 Recordar para próximas veces', callback_data: `remember_rule_${gastoId}` }
+          ]]
+        };
+      }
+
       const emoji = getCategoryEmoji(selectedCat.id);
       const label = selectedCat.label || selectedCat.id.replace(/_/g, ' ');
       await bot.answerCallbackQuery(query.id, { text: `Categoría: ${label}` });
-      await bot.editMessageText(`✅ Categoría actualizada a <b>${emoji} ${label}</b> para <i>${gastoActualizado.descripcion}</i>.`, {
+      await bot.editMessageText(`✅ Categoría actualizada a <b>${emoji} ${label}</b> para <i>${escapeHtml(gastoActualizado.descripcion)}</i>.`, {
         chat_id: chatId,
         message_id: query.message.message_id,
-        parse_mode: 'HTML'
+        parse_mode: 'HTML',
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
+    } else if (data.startsWith('remember_rule_')) {
+      const gastoId = parseInt(data.replace('remember_rule_', ''), 10);
+      const savedRule = await promoteSuggestionToRule(pool, gastoId);
+      if (!savedRule) {
+        return bot.answerCallbackQuery(query.id, { text: 'La sugerencia ya expiró o fue aplicada.' });
+      }
+      const emoji = getCategoryEmoji(savedRule.categoria);
+      const catLimpia = (savedRule.categoria || 'Otros').replace(/_/g, ' ');
+      const subLimpia = (savedRule.subcategoria || 'Otros').replace(/_/g, ' ');
+      await bot.answerCallbackQuery(query.id, { text: '¡Regla guardada!' });
+      await bot.editMessageText(
+        `🧠 <b>Regla guardada</b>\nCuando llegue un gasto con <code>${escapeHtml(savedRule.patron)}</code> se categorizará solo en <b>${emoji} ${catLimpia} → ${subLimpia}</b>${savedRule.descripcion_override ? ` como <i>${escapeHtml(savedRule.descripcion_override)}</i>` : ''}.`,
+        {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          parse_mode: 'HTML'
+        }
+      );
+    } else if (data.startsWith('del_rule_')) {
+      const ruleId = parseInt(data.replace('del_rule_', ''), 10);
+      const delRes = await pool.query('DELETE FROM reglas_categorizacion WHERE id = $1 RETURNING patron;', [ruleId]);
+      if (delRes.rows.length === 0) {
+        return bot.answerCallbackQuery(query.id, { text: 'La regla ya fue eliminada.' });
+      }
+      await bot.answerCallbackQuery(query.id, { text: 'Regla eliminada' });
+      await bot.editMessageText(
+        `🗑️ Regla eliminada: <code>${escapeHtml(delRes.rows[0].patron)}</code>\n\nUsá /reglas para ver las que siguen activas.`,
+        {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          parse_mode: 'HTML'
+        }
+      );
     } else if (data === 'cancel_edit_gasto') {
       await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]).catch(() => {});
       await bot.answerCallbackQuery(query.id, { text: 'Edición cancelada' });

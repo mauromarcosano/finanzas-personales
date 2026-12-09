@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
+const { findMatchingRule, escapeHtml } = require('../services/rules.service');
 
 const router = express.Router();
 
@@ -467,9 +468,20 @@ router.post('/uala', async (req, res) => {
       return res.status(200).json({ ignored: true, reason: 'No se detectó un monto de gasto válido' });
     }
 
-    const descripcion = (parsed.descripcion || cleanMerchantDescription(merchant) || 'Consumo Ualá').trim();
-    const categoria = parsed.categoria || 'Otros';
-    const subcategoria = parsed.subcategoria || 'Otros';
+    const originalDescripcion = (parsed.descripcion || cleanMerchantDescription(merchant) || 'Consumo Ualá').trim();
+    let descripcion = originalDescripcion;
+    let categoria = parsed.categoria || 'Otros';
+    let subcategoria = parsed.subcategoria || 'Otros';
+
+    const matchedRule = await findMatchingRule(deps.pool, rawText, originalDescripcion);
+    if (matchedRule) {
+      categoria = matchedRule.categoria;
+      subcategoria = matchedRule.subcategoria || 'Otros';
+      if (matchedRule.descripcion_override) {
+        descripcion = matchedRule.descripcion_override;
+      }
+    }
+
     const cuotas = parseInt(parsed.cuotas, 10) || 1;
     const metodo_pago = (parsed.metodo_pago === 'Tarjeta_Credito' || cuotas > 1)
       ? 'Tarjeta_Credito'
@@ -480,7 +492,7 @@ router.post('/uala', async (req, res) => {
       source,
       eventId,
       monto: montoNum,
-      descripcion
+      descripcion: originalDescripcion
     });
 
     const dedupRes = await deps.pool.query(
@@ -568,7 +580,14 @@ router.post('/uala', async (req, res) => {
           }
         }
 
-        return res.status(201).json({ success: true, tipo: 'cuotas', compra_id: compraId, monto_total, cuotas });
+        return res.status(201).json({
+          success: true,
+          tipo: 'cuotas',
+          compra_id: compraId,
+          monto_total,
+          cuotas,
+          matched_rule: matchedRule ? matchedRule.patron : null
+        });
       }
 
       const gastoRes = await deps.pool.query(
@@ -591,11 +610,13 @@ router.post('/uala', async (req, res) => {
       if (bot && chatIds.length > 0) {
         const esTransferencia = Boolean(parsed.es_transferencia) || /\b(transferiste|transferencia)\b/i.test(rawText);
         const titulo = esTransferencia ? '🟣 <b>Transferencia automática de Ualá</b>' : '🟣 <b>Gasto automático de Ualá</b>';
-        const hint = (esTransferencia || categoria === 'Otros')
-          ? '\n\n💡 <i>Tocá "✏️ Editar / Categorizar" (o respondé este mensaje) para anotar de qué fue este gasto.</i>'
-          : '';
+        const hint = matchedRule
+          ? `\n\n🧠 <i>Categorizado automáticamente por regla ("${escapeHtml(matchedRule.patron)}")</i>`
+          : (esTransferencia || categoria === 'Otros')
+            ? '\n\n💡 <i>Tocá "✏️ Editar / Categorizar" (o respondé este mensaje) para anotar de qué fue este gasto.</i>'
+            : '';
         const iconoPago = metodo_pago === 'Tarjeta_Credito' ? '💳 Tarjeta de Crédito (1 pago)' : '💵 Ualá (Débito / Efectivo)';
-        const msg = `${titulo}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}${hint}`;
+        const msg = `${titulo}\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${escapeHtml(descripcion)}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}${hint}`;
         let savedMsgId = false;
         for (const cid of chatIds) {
           const sentMsg = await bot.sendMessage(cid, msg, {
@@ -619,7 +640,11 @@ router.post('/uala', async (req, res) => {
         }
       }
 
-      return res.status(201).json({ success: true, gasto: nuevoGasto });
+      return res.status(201).json({
+        success: true,
+        gasto: nuevoGasto,
+        matched_rule: matchedRule ? matchedRule.patron : null
+      });
     } catch (persistError) {
       await deps.pool.query('DELETE FROM webhook_events WHERE id = $1;', [webhookEventId]).catch(() => {});
       throw persistError;
