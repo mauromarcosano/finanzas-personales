@@ -144,7 +144,7 @@ const AuthLockScreen = ({ onAuthenticated }) => {
         </h2>
         <p style={{ fontSize: '0.82rem', color: '#71717A', margin: '0 0 1.4rem 0', lineHeight: 1.45 }}>
           {pinExists
-            ? 'Ingresá tu PIN para acceder a tus finanzas personales.'
+            ? 'Ingresá tu PIN para acceder a Mi Billetera Virtual.'
             : 'Configurá una clave de acceso rápido para proteger tu información.'}
         </p>
 

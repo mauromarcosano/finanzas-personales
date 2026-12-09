@@ -434,7 +434,7 @@ function App() {
           <div className="brand-mark">
             <Wallet size={16} />
           </div>
-          <h1>Mis Finanzas</h1>
+          <h1>Mi Billetera Virtual</h1>
         </div>
 
         <div className="segmented-control" role="tablist" aria-label="Vista principal">

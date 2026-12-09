@@ -1,6 +1,6 @@
 {
-  "name": "Finanzas Personales",
-  "short_name": "Finanzas",
+  "name": "Mi Billetera Virtual",
+  "short_name": "Mi Billetera",
   "description": "Control de gastos personales, tarjetas y alertas en tiempo real",
   "start_url": "/",
   "display": "standalone",
@@ -9,10 +9,15 @@
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/logo.jpg",
+      "src": "/apple-touch-icon.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
     }
   ]
 }
