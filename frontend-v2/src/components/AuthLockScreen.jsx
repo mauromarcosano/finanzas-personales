@@ -126,7 +126,10 @@ const AuthLockScreen = ({ onAuthenticated }) => {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      padding: '1.5rem'
+      paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))',
+      paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
+      paddingLeft: '1.25rem',
+      paddingRight: '1.25rem'
     }}>
       <div style={{
         maxWidth: '390px',

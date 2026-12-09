@@ -44,7 +44,50 @@ function App() {
   const [sortBy, setSortBy] = useState('date_desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [actionSheetDragY, setActionSheetDragY] = useState(0);
+  const [isDraggingActionSheet, setIsDraggingActionSheet] = useState(false);
+  const actionSheetDragRef = useRef({ active: false, startY: 0, startTime: 0 });
+  const actionSheetDragYRef = useRef(0);
   const lastFetchRef = useRef(0);
+
+  useEffect(() => {
+    actionSheetDragYRef.current = actionSheetDragY;
+  }, [actionSheetDragY]);
+
+  const closeActionSheet = () => {
+    setActionSheetDragY(0);
+    setIsDraggingActionSheet(false);
+    actionSheetDragRef.current.active = false;
+    setIsMobileMenuOpen(false);
+  };
+
+  const handleActionSheetPointerDown = (e) => {
+    if (e.button && e.button !== 0) return;
+    actionSheetDragRef.current = { active: true, startY: e.clientY, startTime: Date.now() };
+    setIsDraggingActionSheet(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (_) {}
+  };
+
+  const handleActionSheetPointerMove = (e) => {
+    if (!actionSheetDragRef.current.active) return;
+    setActionSheetDragY(Math.max(0, e.clientY - actionSheetDragRef.current.startY));
+  };
+
+  const handleActionSheetPointerUp = () => {
+    if (!actionSheetDragRef.current.active) return;
+    const dy = actionSheetDragYRef.current;
+    const elapsed = Math.max(1, Date.now() - actionSheetDragRef.current.startTime);
+    const velocity = dy / elapsed;
+    actionSheetDragRef.current.active = false;
+    setIsDraggingActionSheet(false);
+    if (dy > 80 || (dy > 35 && velocity > 0.45)) {
+      closeActionSheet();
+    } else {
+      setActionSheetDragY(0);
+    }
+  };
 
   const fetchMonthlyStats = async (targetDate = currentDate) => {
     try {
@@ -306,7 +349,11 @@ function App() {
         if (result.cuotas) {
            fetchCuotas();
            setCurrentTab('tarjetas');
-           toast.success('Compra en cuotas agregada');
+           if (!rawFirstDue) {
+             toast.warning('Compra guardada · Configurá el vencimiento de esta tarjeta en Tarjetas');
+           } else {
+             toast.success('Compra en cuotas agregada');
+           }
         } else {
            setGastos(prev => [result, ...prev]);
            fetchMonthlyStats(currentDate);
@@ -697,17 +744,41 @@ function App() {
       {isMobileMenuOpen && (
         <div
           className="action-sheet-overlay mobile-only"
-          onClick={() => setIsMobileMenuOpen(false)}
+          onClick={closeActionSheet}
           role="dialog"
           aria-modal="true"
           aria-label="Herramientas"
+          style={{
+            opacity: Math.max(0.2, 1 - actionSheetDragY / 340),
+            transition: isDraggingActionSheet ? 'none' : 'opacity 0.18s ease'
+          }}
         >
-          <div className="action-sheet-container" onClick={e => e.stopPropagation()}>
+          <div
+            className="action-sheet-container"
+            onClick={e => e.stopPropagation()}
+            style={{
+              transform: actionSheetDragY > 0 ? `translateY(${actionSheetDragY}px)` : undefined,
+              transition: isDraggingActionSheet ? 'none' : 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)'
+            }}
+          >
             <div className="action-sheet-group">
+              <div
+                className="sheet-drag-handle mobile-only"
+                style={{ margin: 0, padding: '0.5rem 0 0.25rem' }}
+                onPointerDown={handleActionSheetPointerDown}
+                onPointerMove={handleActionSheetPointerMove}
+                onPointerUp={handleActionSheetPointerUp}
+                onPointerCancel={handleActionSheetPointerUp}
+                role="button"
+                tabIndex={-1}
+                aria-label="Deslizar hacia abajo para cerrar"
+              >
+                <span className="sheet-drag-pill" />
+              </div>
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); setIsAiModalOpen(true); }}
+                onClick={() => { closeActionSheet(); setIsAiModalOpen(true); }}
               >
                 <Sparkles size={18} />
                 <span>Análisis IA</span>
@@ -715,7 +786,7 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); setIsScanModalOpen(true); }}
+                onClick={() => { closeActionSheet(); setIsScanModalOpen(true); }}
               >
                 <FileText size={18} />
                 <span>Escanear Resumen</span>
@@ -723,7 +794,7 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); setIsReminderModalOpen(true); }}
+                onClick={() => { closeActionSheet(); setIsReminderModalOpen(true); }}
               >
                 <Bell size={18} />
                 <span>Recordatorios</span>
@@ -731,7 +802,7 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); handleExportCsv(); }}
+                onClick={() => { closeActionSheet(); handleExportCsv(); }}
               >
                 <Download size={18} />
                 <span>Exportar CSV</span>
@@ -739,7 +810,7 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); refreshAllData(true); }}
+                onClick={() => { closeActionSheet(); refreshAllData(true); }}
                 disabled={isRefreshing}
               >
                 <RefreshCw size={18} className={isRefreshing ? 'spin' : ''} />
@@ -748,7 +819,7 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
-                onClick={() => { setIsMobileMenuOpen(false); setIsConfigModalOpen(true); }}
+                onClick={() => { closeActionSheet(); setIsConfigModalOpen(true); }}
               >
                 <Settings size={18} />
                 <span>Configuración y Categorías</span>
@@ -758,7 +829,7 @@ function App() {
                   type="button"
                   className="action-sheet-item danger"
                   onClick={() => {
-                    setIsMobileMenuOpen(false);
+                    closeActionSheet();
                     logoutUser();
                     setIsAuthenticated(false);
                   }}
@@ -772,7 +843,7 @@ function App() {
             <button
               type="button"
               className="action-sheet-cancel"
-              onClick={() => setIsMobileMenuOpen(false)}
+              onClick={closeActionSheet}
             >
               Cancelar
             </button>

@@ -21,6 +21,7 @@ import {
   Unlink
 } from 'lucide-react';
 import { STORAGE_TOKEN_KEY } from '../../apiInterceptor';
+import BottomSheet from '../BottomSheet';
 
 const THEME_ORDER = ['zinc-dark', 'pure-light', 'rose-pastel'];
 const THEME_LABELS = {
@@ -475,11 +476,7 @@ export default function ConfigModal({
   const totalSubcategorias = localCats.reduce((acc, c) => acc + (c.subcategorias?.length || 0), 0);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal-content config-modal-card-2col"
-        onClick={e => e.stopPropagation()}
-      >
+    <BottomSheet onClose={onClose} className="config-modal-card-2col">
         {/* Header con Tabs */}
         <div className="config-header" style={{ flexWrap: 'wrap', gap: '0.75rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
@@ -1199,7 +1196,6 @@ export default function ConfigModal({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </BottomSheet>
   );
 }

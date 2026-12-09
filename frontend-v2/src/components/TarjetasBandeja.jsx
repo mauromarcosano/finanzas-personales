@@ -11,7 +11,8 @@ import {
   ChevronDown,
   ChevronUp,
   X,
-  Layers
+  Layers,
+  AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
@@ -21,6 +22,7 @@ import { toast } from 'sonner';
 import { API_BASE } from '../config';
 import BankBadge, { BANKS_CATALOG } from './BankBadge';
 import CardSelector from './CardSelector';
+import BottomSheet from './BottomSheet';
 
 const API_URL = `${API_BASE}/api`;
 
@@ -204,6 +206,33 @@ const TarjetasBandeja = ({
   const totalCuotas = cuotasActivas.reduce((acc, c) => acc + parseFloat(c.monto || 0), 0);
   const totalSuscripciones = suscripcionesFiltradas.reduce((acc, s) => acc + parseFloat(s.monto || 0), 0);
   const totalResumen = totalCuotas + totalSuscripciones;
+
+  // Detectar tarjetas sin vencimiento configurado que tienen consumos/suscripciones pendientes
+  const { cardsMissingDue, missingDueCount } = useMemo(() => {
+    const visibleCards = selectedCardFilter === 'todas'
+      ? tarjetas
+      : tarjetas.filter(t => String(t.id) === String(selectedCardFilter));
+
+    const pendingNoDueCompras = new Set();
+    const pendingByCard = new Map();
+    cuotasPendientes.forEach(c => {
+      if (c.estado !== 'Pendiente') return;
+      const tid = String(c.tarjeta_id || defaultCard?.id || '');
+      if (!tid) return;
+      pendingByCard.set(tid, (pendingByCard.get(tid) || 0) + 1);
+      const cardDue = cardById.get(tid)?.fecha_vencimiento;
+      if (!c.fecha_vencimiento && !cardDue) {
+        pendingNoDueCompras.add(c.compra_id);
+      }
+    });
+    suscripciones.forEach(s => {
+      const tid = String(s.tarjeta_id || defaultCard?.id || '');
+      if (tid) pendingByCard.set(tid, (pendingByCard.get(tid) || 0) + 1);
+    });
+
+    const missing = visibleCards.filter(t => !t.fecha_vencimiento && (pendingByCard.get(String(t.id)) || 0) > 0);
+    return { cardsMissingDue: missing, missingDueCount: pendingNoDueCompras.size };
+  }, [tarjetas, selectedCardFilter, cuotasPendientes, suscripciones, defaultCard, cardById]);
 
   // Totales del mes actual por tarjeta (para pills y breakdown)
   const perCardTotals = useMemo(() => {
@@ -671,6 +700,33 @@ const TarjetasBandeja = ({
         </button>
       </div>
 
+      {cardsMissingDue.length > 0 && (
+        <div className="tarjetas-due-alert" role="alert">
+          <div className="tarjetas-due-alert-left">
+            <AlertTriangle size={16} />
+            <div>
+              <div className="tarjetas-due-alert-title">
+                {cardsMissingDue.length === 1
+                  ? `${cardsMissingDue[0].nombre} tiene consumos pero no tiene fecha de vencimiento`
+                  : `${cardsMissingDue.map(c => c.nombre).join(', ')} tienen consumos sin fecha de vencimiento`}
+              </div>
+              <div className="tarjetas-due-alert-sub">
+                {missingDueCount > 0
+                  ? `${missingDueCount} ${missingDueCount === 1 ? 'compra no tiene' : 'compras no tienen'} fecha de vencimiento asignada. Configuralo una vez y se completa solo.`
+                  : 'Configurá el próximo vencimiento para proyectar tus resúmenes en el mes correcto.'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => openCardEditor(cardsMissingDue[0])}
+          >
+            Configurar vencimiento
+          </button>
+        </div>
+      )}
+
       <div className="bento-grid" style={{ marginTop: 0 }}>
         {/* Resumen Banner */}
         <div className="glass-card" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -838,9 +894,18 @@ const TarjetasBandeja = ({
                         </span>
                       </div>
                       <div className="expense-row-right">
-                        <span className="expense-row-date tabular-nums" title="Compra / Vencimiento">
+                        <span className="expense-row-date tabular-nums" title="Compra / Vencimiento" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                           Compra {formatDateShort(c.fecha_compra)}
-                          {dueDate ? ` · Vence ${formatDateShort(dueDate)}` : ''}
+                          {dueDate ? ` · Vence ${formatDateShort(dueDate)}` : (
+                            <button
+                              type="button"
+                              className="due-missing-badge"
+                              onClick={() => openCardEditor(cardById.get(String(cardMeta.id)) || null)}
+                              title="Configurar vencimiento de la tarjeta"
+                            >
+                              Sin vencimiento
+                            </button>
+                          )}
                         </span>
                         <span className="expense-row-amount">
                           ${parseFloat(c.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
@@ -1022,8 +1087,18 @@ const TarjetasBandeja = ({
                           <span className="expense-row-pill tabular-nums">Cuota {c.numero_cuota}/{c.cuotas_totales}</span>
                         </div>
                         <div className="expense-row-right">
-                          <span className="expense-row-date tabular-nums">
-                            {c.fecha_vencimiento ? `Vence ${formatDateShort(c.fecha_vencimiento)}` : `Compra ${formatDateShort(c.fecha_compra)}`}
+                          <span className="expense-row-date tabular-nums" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                            {(c.fecha_vencimiento || cardById.get(String(cardMeta.id))?.fecha_vencimiento)
+                              ? `Vence ${formatDateShort(c.fecha_vencimiento || cardById.get(String(cardMeta.id))?.fecha_vencimiento)}`
+                              : (
+                                <button
+                                  type="button"
+                                  className="due-missing-badge"
+                                  onClick={() => openCardEditor(cardById.get(String(cardMeta.id)) || null)}
+                                >
+                                  Sin vencimiento
+                                </button>
+                              )}
                           </span>
                           <span className="expense-row-amount">${parseFloat(c.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}</span>
                           <button type="button" className="icon-btn compact" onClick={() => openEditCuota(c)} title="Editar compra">
@@ -1156,8 +1231,7 @@ const TarjetasBandeja = ({
 
       {/* Modal: Gestionar / Agregar / Editar Tarjetas */}
       {managingCardsModal && (
-        <div className="modal-overlay" onClick={() => setManagingCardsModal(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '560px' }}>
+        <BottomSheet onClose={() => setManagingCardsModal(false)} style={{ maxWidth: '560px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
               <h2 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <CreditCard size={16} color="#A1A1AA" /> {cardForm ? (cardForm.id ? 'Editar Tarjeta' : 'Nueva Tarjeta') : 'Mis Tarjetas'}
@@ -1276,14 +1350,12 @@ const TarjetasBandeja = ({
                 </div>
               </form>
             )}
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Modal: Editor Completo de Compra/Cuotas o Suscripción */}
       {editingItem && (
-        <div className="modal-overlay" onClick={() => setEditingItem(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: editingItem.tipo === 'cuota' ? '560px' : '460px' }}>
+        <BottomSheet onClose={() => setEditingItem(null)} style={{ maxWidth: editingItem.tipo === 'cuota' ? '560px' : '460px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.1rem' }}>
               <h2 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Pencil size={16} color="#A1A1AA" /> Editar {editingItem.tipo === 'cuota' ? 'Compra en Tarjeta' : 'Suscripción'}
@@ -1458,8 +1530,7 @@ const TarjetasBandeja = ({
                 </div>
               </div>
             </form>
-          </div>
-        </div>
+        </BottomSheet>
       )}
     </main>
   );

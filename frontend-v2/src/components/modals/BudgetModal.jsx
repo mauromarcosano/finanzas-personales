@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Target, X, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
+import BottomSheet from '../BottomSheet';
 
 const BudgetModal = ({
   onClose,
@@ -59,8 +60,7 @@ const BudgetModal = ({
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+    <BottomSheet onClose={onClose} style={{ maxWidth: '540px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
           <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1.05rem', fontWeight: 600 }}>
             <Target size={17} color="#A1A1AA" /> Presupuestos del Mes
@@ -168,8 +168,7 @@ const BudgetModal = ({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 

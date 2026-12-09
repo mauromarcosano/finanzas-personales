@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FileText, Upload, Sparkles, CheckCircle2, X, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
+import BottomSheet from '../BottomSheet';
 
 const API_URL = `${API_BASE}/api/ai`;
 
@@ -136,12 +137,7 @@ const ScanResumenModal = ({ isOpen, onClose, onImportSuccess }) => {
   const registrados = scanResult ? scanResult.items.filter(i => i.ya_registrado) : [];
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal-content"
-        onClick={e => e.stopPropagation()}
-        style={{ maxWidth: scanResult ? '840px' : '540px' }}
-      >
+    <BottomSheet onClose={onClose} style={{ maxWidth: scanResult ? '840px' : '540px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
             <FileText size={17} color="#A1A1AA" />
@@ -427,8 +423,7 @@ const ScanResumenModal = ({ isOpen, onClose, onImportSuccess }) => {
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 

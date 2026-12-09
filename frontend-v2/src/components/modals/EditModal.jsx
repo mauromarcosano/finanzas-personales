@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Pencil, Trash2, X } from 'lucide-react';
 import CardSelector from '../CardSelector';
+import BottomSheet from '../BottomSheet';
 
 const EditModal = ({
   editingGasto,
@@ -11,7 +12,7 @@ const EditModal = ({
   tarjetas = [],
   fetchTarjetas
 }) => {
-  const [selectedCat, setSelectedCat] = useState(editingGasto.categoria || (categoriasConfig?.[0]?.id) || 'Otros');
+  const [selectedCat, setSelectedCat] = useState(editingGasto.categoria || 'Otros');
   const [metodoPago, setMetodoPago] = useState(editingGasto.metodo_pago || 'Debito_Efectivo');
   const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
   const [selectedTarjetaId, setSelectedTarjetaId] = useState(
@@ -26,8 +27,7 @@ const EditModal = ({
   };
 
   return (
-    <div className="modal-overlay" onClick={() => setEditingGasto(null)}>
-      <div className="modal-content" onClick={e => e.stopPropagation()}>
+    <BottomSheet onClose={() => setEditingGasto(null)}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
           <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
             <Pencil size={15} color="#A1A1AA" /> Editar Gasto
@@ -119,8 +119,7 @@ const EditModal = ({
             </div>
           </div>
         </form>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 

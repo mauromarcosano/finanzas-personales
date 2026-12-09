@@ -140,13 +140,25 @@ router.post('/', async (req, res) => {
       }
 
       let resolvedTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
+      let resolvedCardDue = null;
       if (resolvedTarjetaId) {
-        const ownCard = await pool.query('SELECT id FROM tarjetas WHERE id = $1 AND user_id = $2;', [resolvedTarjetaId, userId]);
-        if (ownCard.rows.length === 0) resolvedTarjetaId = null;
+        const ownCard = await pool.query(
+          "SELECT id, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS fecha_vencimiento FROM tarjetas WHERE id = $1 AND user_id = $2;",
+          [resolvedTarjetaId, userId]
+        );
+        if (ownCard.rows.length === 0) {
+          resolvedTarjetaId = null;
+        } else {
+          resolvedCardDue = ownCard.rows[0].fecha_vencimiento || null;
+        }
       }
       if (!resolvedTarjetaId) {
-        const defCardRes = await pool.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
+        const defCardRes = await pool.query(
+          "SELECT id, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS fecha_vencimiento FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;",
+          [userId]
+        );
         resolvedTarjetaId = defCardRes.rows[0]?.id || null;
+        resolvedCardDue = defCardRes.rows[0]?.fecha_vencimiento || null;
       }
 
       let queryCompra;
@@ -167,9 +179,12 @@ router.post('/', async (req, res) => {
       const resultCompra = await pool.query(queryCompra, paramsCompra);
       const compraId = resultCompra.rows[0].id;
 
-      const cleanFirstDue = typeof fecha_primer_vencimiento === 'string' && /^\d{4}-\d{2}-\d{2}/.test(fecha_primer_vencimiento.trim())
+      let cleanFirstDue = typeof fecha_primer_vencimiento === 'string' && /^\d{4}-\d{2}-\d{2}/.test(fecha_primer_vencimiento.trim())
         ? fecha_primer_vencimiento.trim().slice(0, 10)
         : null;
+      if (!cleanFirstDue && resolvedCardDue) {
+        cleanFirstDue = resolvedCardDue;
+      }
 
       const cuotasPromises = [];
       for (let i = 1; i <= c; i++) {

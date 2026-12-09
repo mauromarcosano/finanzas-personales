@@ -1,8 +1,49 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, X } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Plus, X, AlertTriangle, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
 import CardSelector from '../CardSelector';
+import BottomSheet from '../BottomSheet';
+
+const addMonthsYmd = (ymd, monthOffset) => {
+  const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return '';
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const total = (year * 12) + (month - 1) + monthOffset;
+  const targetYear = Math.floor(total / 12);
+  const targetMonthIdx = ((total % 12) + 12) % 12;
+  const maxDay = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
+  return `${targetYear}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(Math.min(day, maxDay)).padStart(2, '0')}`;
+};
+
+const formatYmd = (ymd) => {
+  const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
+};
+
+/**
+ * Calcula el vencimiento de la cuota actual a partir del cierre/vencimiento configurado en la tarjeta.
+ * - Cuota 1: se toma como referencia la fecha de compra (si compraste después del cierre, va al resumen siguiente).
+ * - Cuota > 1: se toma como referencia hoy (la cuota actual cae en el resumen vigente).
+ * Si la configuración de la tarjeta quedó vieja, se avanza mes a mes hasta el ciclo correcto.
+ */
+const computeCurrentDue = (card, fechaCompra, cuotaActual) => {
+  if (!card?.fecha_vencimiento) return '';
+  const todayYmd = new Date().toLocaleDateString('en-CA');
+  const reference = cuotaActual > 1 ? todayYmd : (fechaCompra || todayYmd);
+  let due = String(card.fecha_vencimiento).slice(0, 10);
+  let cierre = card.fecha_cierre ? String(card.fecha_cierre).slice(0, 10) : '';
+
+  for (let i = 0; i < 36; i++) {
+    const pastCycle = cierre ? reference > cierre : reference > due;
+    if (!pastCycle) break;
+    due = addMonthsYmd(due, 1);
+    if (cierre) cierre = addMonthsYmd(cierre, 1);
+  }
+  return due;
+};
 
 const CreateModal = ({
   currentTab,
@@ -17,28 +58,30 @@ const CreateModal = ({
   const [montoValue, setMontoValue] = useState(0);
   const [cuotasValue, setCuotasValue] = useState(1);
   const [montoTipo, setMontoTipo] = useState('por_cuota');
-  const [selectedCat, setSelectedCat] = useState(categoriasConfig?.[0]?.id || 'Otros');
+  const [selectedCat, setSelectedCat] = useState('');
+  const [fechaCompra, setFechaCompra] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [cuotaActualValue, setCuotaActualValue] = useState(1);
 
   const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
   const [selectedTarjetaId, setSelectedTarjetaId] = useState(defaultCard ? String(defaultCard.id) : '');
-  const [firstDueDate, setFirstDueDate] = useState(defaultCard?.fecha_vencimiento || '');
 
   useEffect(() => {
     if (!selectedTarjetaId && tarjetas.length > 0) {
       const def = tarjetas.find(t => t.es_default) || tarjetas[0];
       setSelectedTarjetaId(String(def.id));
-      if (!firstDueDate && def.fecha_vencimiento) {
-        setFirstDueDate(def.fecha_vencimiento);
-      }
     }
   }, [tarjetas, selectedTarjetaId]);
 
-  const handleSelectCard = (cardId, cardObj) => {
+  const handleSelectCard = (cardId) => {
     setSelectedTarjetaId(cardId);
-    if (cardObj?.fecha_vencimiento) {
-      setFirstDueDate(cardObj.fecha_vencimiento);
-    }
   };
+
+  const selectedCard = tarjetas.find(t => String(t.id) === String(selectedTarjetaId)) || null;
+  const computedDue = useMemo(
+    () => computeCurrentDue(selectedCard, fechaCompra, cuotaActualValue),
+    [selectedCard, fechaCompra, cuotaActualValue]
+  );
+  const selectedCatData = categoriasConfig.find(c => c.id === selectedCat) || null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -76,9 +119,8 @@ const CreateModal = ({
   const showCardFields = metodoPago === 'Tarjeta_Credito' && !isSuscripcion;
 
   return (
-    <div className="modal-overlay" onClick={() => setIsCreating(false)}>
-      <div className="modal-content" onClick={e => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+    <BottomSheet onClose={() => setIsCreating(false)}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
           <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
             <Plus size={16} color="#A1A1AA" /> Nuevo Registro {currentTab === 'tarjetas' && '(Tarjeta)'}
           </h2>
@@ -147,7 +189,7 @@ const CreateModal = ({
 
           {showCardFields && (
             <>
-              <div className="form-grid-3">
+              <div className="form-grid-2">
                 <div className="form-group">
                   <label>Total de Cuotas</label>
                   <input
@@ -163,20 +205,36 @@ const CreateModal = ({
 
                 <div className="form-group">
                   <label>Cuota actual</label>
-                  <input type="number" name="cuota_actual" defaultValue="1" min="1" max="48" className="tabular-nums" />
-                </div>
-
-                <div className="form-group">
-                  <label>Vence cuota actual</label>
                   <input
-                    type="date"
-                    name="fecha_primer_vencimiento"
-                    value={firstDueDate}
-                    onChange={e => setFirstDueDate(e.target.value)}
+                    type="number"
+                    name="cuota_actual"
+                    defaultValue="1"
+                    min="1"
+                    max="48"
                     className="tabular-nums"
+                    onChange={e => setCuotaActualValue(parseInt(e.target.value, 10) || 1)}
                   />
                 </div>
               </div>
+
+              {computedDue ? (
+                <div className="due-info-box">
+                  <input type="hidden" name="fecha_primer_vencimiento" value={computedDue} />
+                  <CalendarClock size={15} />
+                  <div>
+                    <div className="due-info-title tabular-nums">Vence cuota actual: {formatYmd(computedDue)}</div>
+                    <div className="due-info-sub">Según el cierre y vencimiento configurados en {selectedCard?.nombre || 'la tarjeta'}.</div>
+                  </div>
+                </div>
+              ) : selectedCard ? (
+                <div className="due-warning-box">
+                  <AlertTriangle size={15} />
+                  <div>
+                    <div className="due-info-title">{selectedCard.nombre} no tiene vencimiento configurado</div>
+                    <div className="due-info-sub">Podés guardar igual. Configuralo en Tarjetas → Gestionar Tarjetas y la compra va a tomar esa fecha automáticamente.</div>
+                  </div>
+                </div>
+              ) : null}
 
               {cuotasValue > 1 && (
                 <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', padding: '0.8rem', borderRadius: '8px', marginBottom: '1rem' }}>
@@ -208,11 +266,25 @@ const CreateModal = ({
           <div className="form-grid-3">
             <div className="form-group">
               <label>{showCardFields ? 'Fecha de compra' : 'Fecha'}</label>
-              <input type="date" name="fecha" defaultValue={new Date().toLocaleDateString('en-CA')} required className="tabular-nums" />
+              <input
+                type="date"
+                name="fecha"
+                value={fechaCompra}
+                onChange={e => setFechaCompra(e.target.value)}
+                required
+                className="tabular-nums"
+              />
             </div>
             <div className="form-group">
               <label>Categoría</label>
-              <select name="categoria" required value={selectedCat} onChange={e => setSelectedCat(e.target.value)}>
+              <select
+                name="categoria"
+                required
+                value={selectedCat}
+                onChange={e => setSelectedCat(e.target.value)}
+                className={!selectedCat ? 'select-placeholder' : ''}
+              >
+                <option value="" disabled>Elegí una categoría</option>
                 {categoriasConfig.map(cat => (
                   <option key={cat.id} value={cat.id}>{cat.label}</option>
                 ))}
@@ -220,21 +292,22 @@ const CreateModal = ({
             </div>
             <div className="form-group">
               <label>Subcategoría</label>
-              <select name="subcategoria" required defaultValue="Otros">
-                {(() => {
-                  const catData = categoriasConfig.find(c => c.id === selectedCat);
-                  if (!catData || !catData.subcategorias.length) {
-                    return <option value="Otros">Otros</option>;
-                  }
-                  return (
-                    <optgroup label={catData.label}>
-                      {catData.subcategorias.map(sub => (
-                        <option key={sub.id} value={sub.id}>{sub.label}</option>
-                      ))}
-                    </optgroup>
-                  );
-                })()}
-              </select>
+              {!selectedCatData ? (
+                <select disabled className="select-placeholder" value="">
+                  <option value="">Elegí primero la categoría</option>
+                </select>
+              ) : !selectedCatData.subcategorias?.length ? (
+                <select name="subcategoria" key={`${selectedCat}-otros`} defaultValue="Otros">
+                  <option value="Otros">Otros</option>
+                </select>
+              ) : (
+                <select name="subcategoria" key={selectedCat} required defaultValue="">
+                  <option value="" disabled>Elegí una subcategoría</option>
+                  {selectedCatData.subcategorias.map(sub => (
+                    <option key={sub.id} value={sub.id}>{sub.label}</option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
@@ -243,8 +316,7 @@ const CreateModal = ({
             <button type="submit" className="primary">Guardar</button>
           </div>
         </form>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 

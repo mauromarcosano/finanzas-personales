@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Bell, X, Check, Clock, Send } from 'lucide-react';
 import { API_BASE } from '../../config';
+import BottomSheet from '../BottomSheet';
 
 const ReminderModal = ({ isOpen, onClose }) => {
   const [hora, setHora] = useState('21:30');
@@ -65,8 +66,7 @@ const ReminderModal = ({ isOpen, onClose }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+    <BottomSheet onClose={onClose} style={{ maxWidth: '460px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
             <Bell size={17} color="#A1A1AA" />
@@ -149,8 +149,7 @@ const ReminderModal = ({ isOpen, onClose }) => {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 

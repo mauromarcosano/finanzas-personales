@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db');
+const { addMonthsToYmd } = require('../utils/date.utils');
 
 const TARJETA_SELECT_COLS = `
   id,
@@ -147,6 +148,25 @@ router.put('/:id', async (req, res) => {
           'INSERT INTO tarjeta_config (fecha_cierre, fecha_vencimiento) VALUES ($1, $2);',
           [updated.fecha_cierre, updated.fecha_vencimiento]
         );
+      }
+    }
+
+    // Completar automáticamente cuotas pendientes que quedaron sin vencimiento al cargar una compra antes de configurar la tarjeta
+    if (updated.fecha_vencimiento) {
+      const pendingMissingRes = await client.query(
+        `SELECT cu.id AS cuota_id, cu.numero_cuota, ct.cuota_inicial
+         FROM cuotas_tarjeta cu
+         JOIN compras_tarjeta ct ON cu.compra_id = ct.id
+         WHERE ct.tarjeta_id = $1 AND ct.user_id = $2
+           AND cu.estado = 'Pendiente' AND cu.fecha_vencimiento IS NULL;`,
+        [id, userId]
+      );
+      for (const row of pendingMissingRes.rows) {
+        const offset = (parseInt(row.numero_cuota, 10) || 1) - (parseInt(row.cuota_inicial, 10) || 1);
+        const computedDue = addMonthsToYmd(updated.fecha_vencimiento, offset);
+        if (computedDue) {
+          await client.query('UPDATE cuotas_tarjeta SET fecha_vencimiento = $1 WHERE id = $2;', [computedDue, row.cuota_id]);
+        }
       }
     }
 

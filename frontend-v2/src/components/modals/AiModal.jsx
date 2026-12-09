@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Sparkles, X, RefreshCw, Lightbulb, AlertTriangle, CheckCircle, TrendingUp } from 'lucide-react';
 import { API_BASE } from '../../config';
+import BottomSheet from '../BottomSheet';
 
 const AiModal = ({
   isOpen,
@@ -85,12 +86,7 @@ const AiModal = ({
   const badge = analysis ? getStatusBadge(analysis.diagnostico) : null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal-content"
-        onClick={e => e.stopPropagation()}
-        style={{ maxWidth: '580px' }}
-      >
+    <BottomSheet onClose={onClose} style={{ maxWidth: '580px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
             <Sparkles size={17} color="#A1A1AA" />
@@ -186,8 +182,7 @@ const AiModal = ({
             Cerrar
           </button>
         </div>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };
 
