@@ -1,14 +1,44 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
+import CardSelector from '../CardSelector';
 
-const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasConfig }) => {
+const CreateModal = ({
+  currentTab,
+  setIsCreating,
+  handleSaveCreate,
+  categoriasConfig,
+  tarjetas = [],
+  fetchTarjetas
+}) => {
   const [isSuscripcion, setIsSuscripcion] = useState(false);
+  const [metodoPago, setMetodoPago] = useState(currentTab === 'tarjetas' ? 'Tarjeta_Credito' : 'Debito_Efectivo');
   const [montoValue, setMontoValue] = useState(0);
   const [cuotasValue, setCuotasValue] = useState(1);
   const [montoTipo, setMontoTipo] = useState('por_cuota');
   const [selectedCat, setSelectedCat] = useState(categoriasConfig?.[0]?.id || 'Otros');
+
+  const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
+  const [selectedTarjetaId, setSelectedTarjetaId] = useState(defaultCard ? String(defaultCard.id) : '');
+  const [firstDueDate, setFirstDueDate] = useState(defaultCard?.fecha_vencimiento || '');
+
+  useEffect(() => {
+    if (!selectedTarjetaId && tarjetas.length > 0) {
+      const def = tarjetas.find(t => t.es_default) || tarjetas[0];
+      setSelectedTarjetaId(String(def.id));
+      if (!firstDueDate && def.fecha_vencimiento) {
+        setFirstDueDate(def.fecha_vencimiento);
+      }
+    }
+  }, [tarjetas, selectedTarjetaId]);
+
+  const handleSelectCard = (cardId, cardObj) => {
+    setSelectedTarjetaId(cardId);
+    if (cardObj?.fecha_vencimiento) {
+      setFirstDueDate(cardObj.fecha_vencimiento);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -18,7 +48,8 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
         descripcion: formData.get('descripcion'),
         monto: parseFloat(formData.get('monto')),
         categoria: formData.get('categoria'),
-        subcategoria: formData.get('subcategoria')
+        subcategoria: formData.get('subcategoria'),
+        tarjeta_id: selectedTarjetaId ? parseInt(selectedTarjetaId, 10) : undefined
       };
 
       try {
@@ -41,6 +72,8 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
 
     handleSaveCreate(e, isSuscripcion);
   };
+
+  const showCardFields = metodoPago === 'Tarjeta_Credito' && !isSuscripcion;
 
   return (
     <div className="modal-overlay" onClick={() => setIsCreating(false)}>
@@ -71,7 +104,7 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
           <div className="form-grid-2">
             <div className="form-group">
               <label>Descripción</label>
-              <input type="text" name="descripcion" required placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : 'Ej: Supermercado'} />
+              <input type="text" name="descripcion" required placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : 'Ej: Supermercado, Mercado Libre'} />
             </div>
             <div className="form-group">
               <label>Monto ($)</label>
@@ -87,17 +120,34 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
             </div>
           </div>
 
-          {currentTab === 'tarjetas' && !isSuscripcion && (
+          {!isSuscripcion && (
+            <div className="form-group" style={{ marginBottom: '0.9rem' }}>
+              <label>Método de Pago</label>
+              <select
+                name="metodo_pago"
+                value={metodoPago}
+                onChange={e => setMetodoPago(e.target.value)}
+                id="create_metodo_pago"
+              >
+                <option value="Debito_Efectivo">Débito / Efectivo / Transferencia</option>
+                <option value="Tarjeta_Credito">Tarjeta de Crédito / Cuotas</option>
+              </select>
+            </div>
+          )}
+
+          {(metodoPago === 'Tarjeta_Credito' || isSuscripcion) && (
+            <CardSelector
+              tarjetas={tarjetas}
+              selectedTarjetaId={selectedTarjetaId}
+              onSelectTarjeta={handleSelectCard}
+              onCardCreated={fetchTarjetas}
+              label="Tarjeta usada"
+            />
+          )}
+
+          {showCardFields && (
             <>
               <div className="form-grid-3">
-                <div className="form-group">
-                  <label>Método de Pago</label>
-                  <select name="metodo_pago" defaultValue="Tarjeta_Credito" id="create_metodo_pago">
-                    <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
-                    <option value="Debito_Efectivo">Débito / Efectivo</option>
-                  </select>
-                </div>
-
                 <div className="form-group">
                   <label>Total de Cuotas</label>
                   <input
@@ -105,7 +155,7 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
                     name="cuotas"
                     defaultValue="1"
                     min="1"
-                    max="24"
+                    max="48"
                     className="tabular-nums"
                     onChange={e => setCuotasValue(parseInt(e.target.value, 10) || 1)}
                   />
@@ -113,7 +163,18 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
 
                 <div className="form-group">
                   <label>Cuota actual</label>
-                  <input type="number" name="cuota_actual" defaultValue="1" min="1" max="24" className="tabular-nums" />
+                  <input type="number" name="cuota_actual" defaultValue="1" min="1" max="48" className="tabular-nums" />
+                </div>
+
+                <div className="form-group">
+                  <label>Vence cuota actual</label>
+                  <input
+                    type="date"
+                    name="fecha_primer_vencimiento"
+                    value={firstDueDate}
+                    onChange={e => setFirstDueDate(e.target.value)}
+                    className="tabular-nums"
+                  />
                 </div>
               </div>
 
@@ -146,7 +207,7 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
 
           <div className="form-grid-3">
             <div className="form-group">
-              <label>Fecha</label>
+              <label>{showCardFields ? 'Fecha de compra' : 'Fecha'}</label>
               <input type="date" name="fecha" defaultValue={new Date().toLocaleDateString('en-CA')} required className="tabular-nums" />
             </div>
             <div className="form-group">

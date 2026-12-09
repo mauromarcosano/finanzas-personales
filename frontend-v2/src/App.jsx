@@ -33,6 +33,7 @@ function App() {
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [cuotasPendientes, setCuotasPendientes] = useState([]);
   const [suscripciones, setSuscripciones] = useState([]);
+  const [tarjetas, setTarjetas] = useState([]);
   const [categoriasConfig, setCategoriasConfig] = useState([]);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
@@ -90,6 +91,17 @@ function App() {
     }
   };
 
+  const fetchTarjetas = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/tarjetas`);
+      if (res.ok) {
+        setTarjetas(await res.json());
+      }
+    } catch (error) {
+      console.error('Error fetching tarjetas:', error);
+    }
+  };
+
   const fetchGastos = async (targetDate = currentDate) => {
     try {
       const month = targetDate.getMonth() + 1;
@@ -122,6 +134,7 @@ function App() {
         fetchGastos(targetDate),
         fetchCuotas(),
         fetchSuscripciones(),
+        fetchTarjetas(),
         fetchMonthlyStats(targetDate),
         fetchPresupuestos()
       ]);
@@ -229,16 +242,20 @@ function App() {
     
     try {
       const formData = new FormData(e.target);
+      const rawTarjetaId = formData.get('tarjeta_id');
+      const rawFirstDue = formData.get('fecha_primer_vencimiento');
       const newGasto = {
         descripcion: formData.get('descripcion'),
         monto: parseFloat(formData.get('monto')),
         categoria: formData.get('categoria'),
         subcategoria: formData.get('subcategoria') || 'Otros',
         metodo_pago: formData.get('metodo_pago') || 'Debito_Efectivo',
-        cuotas: parseInt(formData.get('cuotas')) || 1,
-        cuota_actual: parseInt(formData.get('cuota_actual')) || 1,
+        cuotas: parseInt(formData.get('cuotas'), 10) || 1,
+        cuota_actual: parseInt(formData.get('cuota_actual'), 10) || 1,
         monto_tipo: formData.get('monto_tipo') || 'por_cuota',
-        fecha: formData.get('fecha') || undefined
+        fecha: formData.get('fecha') || undefined,
+        tarjeta_id: rawTarjetaId ? parseInt(rawTarjetaId, 10) : undefined,
+        fecha_primer_vencimiento: rawFirstDue || undefined
       };
 
       const res = await fetch(API_URL, {
@@ -272,13 +289,16 @@ function App() {
     e.preventDefault();
     try {
       const formData = new FormData(e.target);
+      const rawTarjetaId = formData.get('tarjeta_id');
+      const mPago = formData.get('metodo_pago') || 'Debito_Efectivo';
       const updatedGasto = {
         descripcion: formData.get('descripcion'),
         monto: parseFloat(formData.get('monto')),
         categoria: formData.get('categoria'),
         subcategoria: formData.get('subcategoria') || 'Otros',
-        metodo_pago: formData.get('metodo_pago') || 'Debito_Efectivo',
-        fecha: formData.get('fecha') || undefined
+        metodo_pago: mPago,
+        fecha: formData.get('fecha') || undefined,
+        tarjeta_id: mPago === 'Tarjeta_Credito' && rawTarjetaId ? parseInt(rawTarjetaId, 10) : null
       };
 
       const res = await fetch(`${API_URL}/${editingGasto.id}`, {
@@ -537,6 +557,9 @@ function App() {
           currentDate={currentDate}
           suscripciones={suscripciones}
           fetchSuscripciones={fetchSuscripciones}
+          tarjetas={tarjetas}
+          fetchTarjetas={fetchTarjetas}
+          categoriasConfig={categoriasConfig}
         />
       )}
 
@@ -583,6 +606,8 @@ function App() {
           setIsCreating={setIsCreating} 
           handleSaveCreate={handleSaveCreate} 
           categoriasConfig={categoriasConfig}
+          tarjetas={tarjetas}
+          fetchTarjetas={fetchTarjetas}
         />
       )}
 
@@ -593,6 +618,8 @@ function App() {
           handleSaveEdit={handleSaveEdit}
           handleDelete={handleDelete}
           categoriasConfig={categoriasConfig}
+          tarjetas={tarjetas}
+          fetchTarjetas={fetchTarjetas}
         />
       )}
 

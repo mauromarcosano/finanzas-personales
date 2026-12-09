@@ -1,8 +1,22 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pencil, Trash2, X } from 'lucide-react';
+import CardSelector from '../CardSelector';
 
-const EditModal = ({ editingGasto, setEditingGasto, handleSaveEdit, handleDelete, categoriasConfig }) => {
-  const [selectedCat, setSelectedCat] = React.useState(editingGasto.categoria || (categoriasConfig?.[0]?.id) || 'Otros');
+const EditModal = ({
+  editingGasto,
+  setEditingGasto,
+  handleSaveEdit,
+  handleDelete,
+  categoriasConfig,
+  tarjetas = [],
+  fetchTarjetas
+}) => {
+  const [selectedCat, setSelectedCat] = useState(editingGasto.categoria || (categoriasConfig?.[0]?.id) || 'Otros');
+  const [metodoPago, setMetodoPago] = useState(editingGasto.metodo_pago || 'Debito_Efectivo');
+  const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
+  const [selectedTarjetaId, setSelectedTarjetaId] = useState(
+    editingGasto.tarjeta_id ? String(editingGasto.tarjeta_id) : (defaultCard ? String(defaultCard.id) : '')
+  );
 
   const onDeleteClick = async () => {
     const deleted = await handleDelete(editingGasto.id);
@@ -67,7 +81,7 @@ const EditModal = ({ editingGasto, setEditingGasto, handleSaveEdit, handleDelete
           <div className="form-grid-2">
             <div className="form-group">
               <label>Método de Pago</label>
-              <select name="metodo_pago" required defaultValue={editingGasto.metodo_pago || 'Debito_Efectivo'}>
+              <select name="metodo_pago" required value={metodoPago} onChange={e => setMetodoPago(e.target.value)}>
                 <option value="Debito_Efectivo">Débito / Efectivo</option>
                 <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
               </select>
@@ -83,6 +97,16 @@ const EditModal = ({ editingGasto, setEditingGasto, handleSaveEdit, handleDelete
               />
             </div>
           </div>
+
+          {metodoPago === 'Tarjeta_Credito' && tarjetas.length > 0 && (
+            <CardSelector
+              tarjetas={tarjetas}
+              selectedTarjetaId={selectedTarjetaId}
+              onSelectTarjeta={(id) => setSelectedTarjetaId(id)}
+              onCardCreated={fetchTarjetas}
+              label="Tarjeta usada"
+            />
+          )}
 
           <div className="modal-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
             <button type="button" className="danger-ghost" onClick={onDeleteClick}>

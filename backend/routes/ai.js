@@ -208,11 +208,17 @@ router.post('/import-scanned-gastos', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { items, periodo, chat_id } = req.body;
+    const { items, periodo, chat_id, tarjeta_id } = req.body;
     const cid = chat_id || (USUARIOS_AUTORIZADOS[0] || 0);
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'No hay ítems seleccionados para importar' });
+    }
+
+    let defaultTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
+    if (!defaultTarjetaId) {
+      const defCard = await client.query('SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1;');
+      defaultTarjetaId = defCard.rows[0]?.id || null;
     }
 
     let importedCount = 0;
@@ -223,12 +229,13 @@ router.post('/import-scanned-gastos', async (req, res) => {
       const montoUsd = parseFloat(item.monto_usd) || null;
       const montoIngresado = parseFloat(item.monto) || 0;
       const destino = item.destino || (item.es_suscripcion ? 'suscripcion' : (item.metodo_pago === 'Debito_Efectivo' ? 'debito' : 'tarjeta'));
+      const itemTarjetaId = item.tarjeta_id ? parseInt(item.tarjeta_id, 10) : defaultTarjetaId;
 
       if (destino === 'suscripcion') {
         // Guardar como suscripción recurrente
         await client.query(`
-          INSERT INTO suscripciones (chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd)
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          INSERT INTO suscripciones (chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         `, [
           cid,
           item.descripcion || item.descripcion_resumen,
@@ -236,7 +243,8 @@ router.post('/import-scanned-gastos', async (req, res) => {
           item.categoria || 'Vivienda_y_Servicios',
           item.subcategoria || 'Internet_y_Suscripciones',
           moneda,
-          montoUsd
+          montoUsd,
+          itemTarjetaId
         ]);
         importedCount++;
       } else if (destino === 'tarjeta' || item.metodo_pago === 'Tarjeta_Credito') {
@@ -257,8 +265,8 @@ router.post('/import-scanned-gastos', async (req, res) => {
         }
 
         const queryCompra = `
-          INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamp, $10, $11) RETURNING id;
+          INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamp, $10, $11, $12) RETURNING id;
         `;
         const resCompra = await client.query(queryCompra, [
           cid,
@@ -271,7 +279,8 @@ router.post('/import-scanned-gastos', async (req, res) => {
           cuotaActual,
           fechaTarget,
           moneda,
-          montoUsd
+          montoUsd,
+          itemTarjetaId
         ]);
         const compraId = resCompra.rows[0].id;
 

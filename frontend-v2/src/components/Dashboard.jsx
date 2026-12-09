@@ -2,6 +2,7 @@ import React from 'react';
 import { CreditCard, AlertCircle, Pencil, Download, Search, X, ArrowUpRight, ArrowDownRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
+import BankBadge from './BankBadge';
 const CountUp = ReactCountUp.default || ReactCountUp;
 
 const Dashboard = ({
@@ -409,7 +410,9 @@ const Dashboard = ({
                     <div className="expense-row-left">
                       <span className="expense-row-title">{g.descripcion}</span>
                       {g.metodo_pago === 'Tarjeta_Credito' && (
-                        <CreditCard size={13} color="#71717A" title="Tarjeta de Crédito" style={{ flexShrink: 0 }} />
+                        g.tarjeta_banco
+                          ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={15} />
+                          : <CreditCard size={13} color="#71717A" title="Tarjeta de Crédito" style={{ flexShrink: 0 }} />
                       )}
                       <button
                         type="button"

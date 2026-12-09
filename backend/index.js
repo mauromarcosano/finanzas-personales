@@ -87,6 +87,34 @@ const initDB = async () => {
     `);
 
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS tarjetas (
+        id SERIAL PRIMARY KEY,
+        nombre VARCHAR(100) NOT NULL,
+        banco VARCHAR(50) NOT NULL DEFAULT 'otra',
+        color VARCHAR(20) DEFAULT '#5E6AD2',
+        fecha_cierre DATE,
+        fecha_vencimiento DATE,
+        es_default BOOLEAN DEFAULT false,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // Seed inicial de tarjetas solo si la tabla está vacía, preservando cierre/vencimiento de tarjeta_config
+    const tarjetasCountRes = await pool.query('SELECT COUNT(*)::int AS total FROM tarjetas;');
+    if ((tarjetasCountRes.rows[0]?.total || 0) === 0) {
+      const cfgRes = await pool.query('SELECT fecha_cierre, fecha_vencimiento FROM tarjeta_config LIMIT 1;');
+      const baseCierre = cfgRes.rows[0]?.fecha_cierre || null;
+      const baseVenc = cfgRes.rows[0]?.fecha_vencimiento || null;
+      await pool.query(
+        `INSERT INTO tarjetas (nombre, banco, color, fecha_cierre, fecha_vencimiento, es_default) VALUES
+          ('Banco Macro', 'macro', '#003B71', $1, $2, true),
+          ('Santander', 'santander', '#EC0000', $1, $2, false),
+          ('Mercado Pago', 'mercadopago', '#009EE3', $1, $2, false);`,
+        [baseCierre, baseVenc]
+      );
+    }
+
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS suscripciones (
         id SERIAL PRIMARY KEY,
         chat_id BIGINT NOT NULL,
@@ -157,6 +185,19 @@ const initDB = async () => {
       await pool.query(`ALTER TABLE cuotas_tarjeta ADD COLUMN IF NOT EXISTS monto_usd DECIMAL(10,2);`);
       await pool.query(`ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS moneda VARCHAR(10) DEFAULT 'ARS';`);
       await pool.query(`ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS monto_usd DECIMAL(10,2);`);
+      await pool.query(`ALTER TABLE compras_tarjeta ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
+      await pool.query(`ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
+      await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
+      await pool.query(`
+        UPDATE compras_tarjeta
+        SET tarjeta_id = (SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1)
+        WHERE tarjeta_id IS NULL;
+      `);
+      await pool.query(`
+        UPDATE suscripciones
+        SET tarjeta_id = (SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1)
+        WHERE tarjeta_id IS NULL;
+      `);
     } catch(e) {}
 
     await pool.query(`
@@ -252,6 +293,7 @@ const tarjetaConfigRouter = require('./routes/tarjeta_config');
 const suscripcionesRouter = require('./routes/suscripciones');
 const aiRouter = require('./routes/ai');
 const categoriasRouter = require('./routes/categorias');
+const tarjetasRouter = require('./routes/tarjetas');
 const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder } = require('./routes/recordatorio');
 const { router: authRouter, JWT_SECRET } = require('./routes/auth');
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
@@ -329,6 +371,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/gastos', gastosRouter);
 app.use('/api/cuotas', cuotasRouter);
 app.use('/api/tarjeta_config', tarjetaConfigRouter);
+app.use('/api/tarjetas', tarjetasRouter);
 app.use('/api/suscripciones', suscripcionesRouter);
 app.use('/api/ai', aiRouter);
 app.use('/api/categorias', categoriasRouter);
@@ -1160,16 +1203,22 @@ bot.on('message', async (msg) => {
 
   if (text.startsWith('/tarjeta')) {
     try {
-      const [configRes, cuotasRes, subsRes, onePayRes] = await Promise.all([
-        pool.query("SELECT TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento FROM tarjeta_config LIMIT 1;"),
+      const [tarjetasRes, cuotasRes, subsRes, onePayRes] = await Promise.all([
+        pool.query("SELECT id, nombre, banco, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento, es_default FROM tarjetas ORDER BY es_default DESC, id ASC;"),
         pool.query(`
-          SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.numero_cuota, c.descripcion, c.cuotas_totales
+          SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.numero_cuota, c.descripcion, c.cuotas_totales, c.tarjeta_id, t.nombre as tarjeta_nombre
           FROM cuotas_tarjeta ct
           JOIN compras_tarjeta c ON ct.compra_id = c.id
+          LEFT JOIN tarjetas t ON c.tarjeta_id = t.id
           WHERE ct.estado = 'Pendiente'
           ORDER BY c.id, ct.numero_cuota ASC;
         `),
-        pool.query('SELECT id, descripcion, monto FROM suscripciones ORDER BY monto DESC;'),
+        pool.query(`
+          SELECT s.id, s.descripcion, s.monto, s.tarjeta_id, t.nombre as tarjeta_nombre
+          FROM suscripciones s
+          LEFT JOIN tarjetas t ON s.tarjeta_id = t.id
+          ORDER BY s.monto DESC;
+        `),
         pool.query(`
           SELECT COALESCE(SUM(monto), 0) as total, COUNT(*) as cantidad
           FROM gastos
@@ -1180,42 +1229,60 @@ bot.on('message', async (msg) => {
         `, [chatId])
       ]);
 
-      let msgCard = `💳 <b>Resumen Proyectado de Tarjeta</b>\n\n`;
+      let msgCard = `💳 <b>Resumen Proyectado de Tarjetas</b>\n\n`;
+      const formatAR = (ymd) => {
+        const [y, m, d] = ymd.split('-');
+        return `${d}/${m}/${y}`;
+      };
 
-      if (configRes.rows.length > 0 && configRes.rows[0].fecha_cierre) {
-        const { fecha_cierre, fecha_vencimiento } = configRes.rows[0];
+      const defaultCard = (tarjetasRes.rows || []).find(t => t.es_default) || tarjetasRes.rows?.[0];
+      if (defaultCard && defaultCard.fecha_cierre) {
         const arTodayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
         const todayMs = new Date(`${arTodayStr}T00:00:00-03:00`).getTime();
-        const cierreMs = new Date(`${fecha_cierre}T00:00:00-03:00`).getTime();
+        const cierreMs = new Date(`${defaultCard.fecha_cierre}T00:00:00-03:00`).getTime();
         const diffDays = Math.round((cierreMs - todayMs) / (1000 * 60 * 60 * 24));
-        const formatAR = (ymd) => {
-          const [y, m, d] = ymd.split('-');
-          return `${d}/${m}/${y}`;
-        };
         let diasTxt = '';
         if (!Number.isNaN(diffDays)) {
           if (diffDays > 0) diasTxt = ` (en ${diffDays} día${diffDays === 1 ? '' : 's'})`;
           else if (diffDays === 0) diasTxt = ' (¡cierra hoy!)';
           else diasTxt = ` (cerró hace ${Math.abs(diffDays)} día${Math.abs(diffDays) === 1 ? '' : 's'})`;
         }
-        msgCard += `📅 <b>Cierre:</b> ${formatAR(fecha_cierre)}${diasTxt}\n`;
-        if (fecha_vencimiento) {
-          msgCard += `🗓️ <b>Vencimiento:</b> ${formatAR(fecha_vencimiento)}\n`;
+        msgCard += `📅 <b>Cierre (${escapeHtml(defaultCard.nombre)}):</b> ${formatAR(defaultCard.fecha_cierre)}${diasTxt}\n`;
+        if (defaultCard.fecha_vencimiento) {
+          msgCard += `🗓️ <b>Vencimiento:</b> ${formatAR(defaultCard.fecha_vencimiento)}\n`;
         }
         msgCard += `\n`;
       }
 
       const cuotas = cuotasRes.rows || [];
+      const subs = subsRes.rows || [];
+      const totalPorTarjeta = new Map();
+      for (const c of cuotas) {
+        const key = c.tarjeta_nombre || defaultCard?.nombre || 'Tarjeta';
+        totalPorTarjeta.set(key, (totalPorTarjeta.get(key) || 0) + parseFloat(c.monto || 0));
+      }
+      for (const s of subs) {
+        const key = s.tarjeta_nombre || defaultCard?.nombre || 'Tarjeta';
+        totalPorTarjeta.set(key, (totalPorTarjeta.get(key) || 0) + parseFloat(s.monto || 0));
+      }
+      if (totalPorTarjeta.size > 1) {
+        msgCard += `🏦 <b>Por tarjeta:</b>\n`;
+        for (const [cardName, cardSum] of totalPorTarjeta.entries()) {
+          msgCard += `  • ${escapeHtml(cardName)}: $${cardSum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n`;
+        }
+        msgCard += `\n`;
+      }
+
       const totalCuotas = cuotas.reduce((acc, c) => acc + parseFloat(c.monto || 0), 0);
       msgCard += `🔢 <b>Cuotas activas (${cuotas.length}):</b> $${totalCuotas.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n`;
       cuotas.slice(0, 5).forEach((c) => {
-        msgCard += `  • ${escapeHtml(c.descripcion)} (${c.numero_cuota}/${c.cuotas_totales}): $${parseFloat(c.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n`;
+        const tag = c.tarjeta_nombre ? ` [${escapeHtml(c.tarjeta_nombre)}]` : '';
+        msgCard += `  • ${escapeHtml(c.descripcion)}${tag} (${c.numero_cuota}/${c.cuotas_totales}): $${parseFloat(c.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n`;
       });
       if (cuotas.length > 5) {
         msgCard += `  • <i>...y ${cuotas.length - 5} cuota(s) más</i>\n`;
       }
 
-      const subs = subsRes.rows || [];
       const totalSubs = subs.reduce((acc, s) => acc + parseFloat(s.monto || 0), 0);
       msgCard += `\n🔁 <b>Suscripciones (${subs.length}):</b> $${totalSubs.toLocaleString('es-AR', { maximumFractionDigits: 2 })}\n`;
 

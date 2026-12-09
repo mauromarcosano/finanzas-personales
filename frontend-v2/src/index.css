@@ -1321,3 +1321,104 @@ button.icon-btn.compact {
     height: 164px;
   }
 }
+
+/* ========================================================
+   Multi-Card Selector, Bank Badges & Installment Chips
+   ======================================================== */
+.card-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.card-selector-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.card-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.38rem 0.7rem;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.card-pill:hover {
+  background: var(--bg-elevated-hover);
+  color: var(--text-main);
+  border-color: var(--border-hover);
+}
+
+.card-pill.active {
+  background: rgba(94, 106, 210, 0.14);
+  border-color: rgba(94, 106, 210, 0.55);
+  color: var(--text-main);
+}
+
+.card-pill.add-pill {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.card-pill-amount {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  padding-left: 0.25rem;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.card-pill.active .card-pill-amount {
+  color: #C7D2FE;
+}
+
+.cuota-chips-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.55rem;
+}
+
+.cuota-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.22rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cuota-chip.paid {
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(34, 197, 94, 0.28);
+  color: #86EFAC;
+}
+
+.cuota-chip.pending:hover {
+  border-color: rgba(94, 106, 210, 0.55);
+  color: var(--text-main);
+}
+
+.cuota-chip.current-month {
+  border-color: rgba(94, 106, 210, 0.65);
+  background: rgba(94, 106, 210, 0.16);
+  color: #E0E7FF;
+}
