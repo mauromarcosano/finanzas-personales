@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { CreditCard, Plus, Calendar, Clock, CheckCircle2, Trash2, Zap, Pencil, TrendingUp } from 'lucide-react';
+import { CreditCard, Plus, Calendar, Clock, CheckCircle2, Trash2, Zap, Pencil } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 const CountUp = ReactCountUp.default || ReactCountUp;
@@ -13,7 +13,7 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
   const [config, setConfig] = useState({ fecha_cierre: '', fecha_vencimiento: '' });
   const [isConfiguring, setIsConfiguring] = useState(false);
   const [isLiquidating, setIsLiquidating] = useState(false);
-  const [editingItem, setEditingItem] = useState(null); // { id, tipo: 'cuota' | 'suscripcion', descripcion, monto }
+  const [editingItem, setEditingItem] = useState(null);
 
   useEffect(() => {
     fetchConfig();
@@ -65,6 +65,7 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
       const res = await fetch(`${API_URL}/suscripciones/${id}`, { method: 'DELETE' });
       if (res.ok) {
         if (fetchSuscripciones) fetchSuscripciones();
+        toast.success('Suscripción eliminada');
       }
     } catch (e) { console.error(e); }
   };
@@ -76,6 +77,7 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
       if (res.ok) {
         setEditingItem(null);
         fetchCuotas();
+        toast.success('Compra eliminada');
       }
     } catch (e) { console.error(e); }
   };
@@ -99,8 +101,9 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
         setEditingItem(null);
         if (editingItem.tipo === 'cuota') fetchCuotas();
         else if (fetchSuscripciones) fetchSuscripciones();
+        toast.success('Actualizado');
       }
-    } catch(err) { console.error(err); }
+    } catch (err) { console.error(err); }
   };
 
   const handleLiquidarMes = async () => {
@@ -108,20 +111,20 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
     setIsLiquidating(true);
     try {
       const cuotasIds = cuotasActivas.map(c => c.cuota_id);
-      const res = await fetch(`${API_URL}/cuotas/liquidar_mes`, { 
+      const res = await fetch(`${API_URL}/cuotas/liquidar_mes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cuotasIds })
       });
       if (res.ok) {
         confetti({
-          particleCount: 100,
-          spread: 70,
+          particleCount: 80,
+          spread: 60,
           origin: { y: 0.6 },
-          colors: ['#22c55e', '#8b5cf6', '#3b82f6']
+          colors: ['#22c55e', '#5E6AD2', '#FAFAFA']
         });
-        toast.success('¡Resumen liquidado con éxito! Las fechas de cierre se adelantaron al mes que viene.');
-        fetchCuotas(); 
+        toast.success('Resumen liquidado. Las fechas de cierre se adelantaron al próximo mes.');
+        fetchCuotas();
         fetchConfig();
       } else {
         toast.error('Error liquidando resumen');
@@ -140,16 +143,11 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
   const parseLocalDate = (dateVal) => {
     if (!dateVal) return new Date();
     if (dateVal instanceof Date) return dateVal;
-    
     const dateStr = String(dateVal);
     if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
       const parts = dateStr.split(/[-T :]/);
-      const year = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      return new Date(year, month, day, 12, 0, 0);
+      return new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0);
     }
-    
     return new Date(dateStr);
   };
 
@@ -160,12 +158,10 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
     return { year: targetDate.getFullYear(), month: targetDate.getMonth() };
   };
 
-  // Para cada compra, mostramos SOLAMENTE la cuota pendiente correspondiente a este mes (o la cuota pendiente activa más baja si no hay coincidencia futura)
   const cuotasPorCompra = {};
   const today = new Date();
   const isCurrentCalendarMonth = (selectedYear === today.getFullYear() && selectedMonth === today.getMonth());
 
-  // 1. Coincidencia exacta de mes y año para cada cuota pendiente
   cuotasPendientes.forEach(c => {
     if (c.estado !== 'Pendiente') return;
     const { year, month } = getCuotaYearMonth(c.fecha_compra, c.numero_cuota, c.cuota_inicial || 1);
@@ -174,7 +170,6 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
     }
   });
 
-  // 2. Si estamos en el mes actual y alguna compra que tiene cuotas pendientes NO tuvo coincidencia en el paso 1, le asignamos su cuota pendiente más baja
   if (isCurrentCalendarMonth) {
     cuotasPendientes.forEach(c => {
       if (c.estado !== 'Pendiente') return;
@@ -189,28 +184,23 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
   }
 
   const cuotasActivas = Object.values(cuotasPorCompra);
-  
   const totalCuotas = cuotasActivas.reduce((acc, c) => acc + parseFloat(c.monto), 0);
   const totalSuscripciones = suscripciones.reduce((acc, s) => acc + parseFloat(s.monto), 0);
   const totalResumen = totalCuotas + totalSuscripciones;
 
-  // Cálculo de días exacto
   let daysToCierre = 0;
   let isClosed = false;
   let isAlreadyPaid = false;
-  
+
   if (config.fecha_cierre) {
-    const today = new Date();
-    today.setHours(0,0,0,0);
+    const t = new Date();
+    t.setHours(0, 0, 0, 0);
     const [y, m, d] = config.fecha_cierre.split('-');
     const cierreDate = new Date(y, m - 1, d);
-    
-    // Verificamos si el mes seleccionado ya quedó atrás respecto al cierre
     if (selectedYear < cierreDate.getFullYear() || (selectedYear === cierreDate.getFullYear() && selectedMonth < cierreDate.getMonth())) {
       isAlreadyPaid = true;
     }
-
-    daysToCierre = Math.floor((cierreDate - today) / (1000 * 60 * 60 * 24));
+    daysToCierre = Math.floor((cierreDate - t) / (1000 * 60 * 60 * 24));
     if (daysToCierre < 0) isClosed = true;
   }
 
@@ -246,156 +236,163 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
   const maxProyeccion = Math.max(1, ...proyeccion6Meses.map(p => p.total));
 
   return (
-    <main>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
+    <main style={{ marginTop: '1.5rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
-          <h2 style={{ fontSize: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <CreditCard color="#8b5cf6" /> Centro de Control: Tarjeta
+          <h2 style={{ fontSize: '1.15rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+            <CreditCard size={18} color="#A1A1AA" /> Centro de Tarjeta
           </h2>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.25rem' }}>Administrá tus cuotas, suscripciones fijas y el pago del resumen.</p>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.2rem' }}>
+            Cuotas, suscripciones fijas y proyección del resumen.
+          </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button className="secondary" onClick={() => setIsConfiguring(true)}>
-            <Calendar size={16} /> Configurar Fechas
+          <button type="button" className="secondary" onClick={() => setIsConfiguring(true)}>
+            <Calendar size={14} /> Configurar Fechas
           </button>
-          <button className="primary" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }} onClick={() => setIsCreating(true)}>
-            <Plus size={16} /> Nueva Compra / Suscripción
+          <button type="button" className="secondary" onClick={() => setIsCreating(true)}>
+            <Plus size={14} /> Nueva Compra / Suscripción
           </button>
         </div>
       </div>
 
-      <div className="bento-grid">
-        {/* WIDGET ESTADO DEL RESUMEN */}
-        <div className="glass-card" style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.1) 0%, rgba(30, 41, 59, 0.8) 100%)', border: '1px solid rgba(139, 92, 246, 0.3)' }}>
+      <div className="bento-grid" style={{ marginTop: 0 }}>
+        {/* Resumen Banner */}
+        <div className="glass-card" style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
           {isCurrentCalendarMonth ? (
             <div>
-              <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Clock size={14} color={isClosed ? "#ef4444" : "#f97316"} /> 
+              <div className="tabular-nums" style={{ color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Clock size={13} />
                 Cierre: {config.fecha_cierre ? new Date(config.fecha_cierre + 'T00:00:00').toLocaleDateString('es-AR') : 'No configurado'}
               </div>
-              <div style={{ fontSize: '1.25rem', fontWeight: 600, color: isClosed ? '#ef4444' : 'inherit' }}>
-                {isClosed ? '⚠️ ¡El resumen ya cerró!' : (daysToCierre === 0 ? '¡Cierra HOY!' : `Faltan ${daysToCierre} días para el cierre`)}
+              <div style={{ fontSize: '1.05rem', fontWeight: 600, color: isClosed ? '#F87171' : 'var(--text-main)' }}>
+                {isClosed ? 'El resumen ya cerró' : (daysToCierre === 0 ? 'Cierra hoy' : `Faltan ${daysToCierre} días para el cierre`)}
               </div>
             </div>
           ) : (
             <div>
-              <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Calendar size={14} color="#8b5cf6" /> 
-                Proyección del Período
-              </div>
-              <div style={{ fontSize: '1.25rem', fontWeight: 600, color: '#fff' }}>
+              <div className="card-title">Proyección del período</div>
+              <div style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-main)', marginTop: '0.25rem' }}>
                 Resumen de Tarjeta del Mes
               </div>
             </div>
           )}
-          
+
           <div style={{ textAlign: 'right' }}>
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '0.25rem' }}>Total Proyectado Resumen</div>
-            <div style={{ fontSize: '2rem', fontWeight: 700, color: '#8b5cf6' }}>
-              $<CountUp end={totalResumen} duration={1.5} separator="." />
+            <div className="card-title" style={{ justifyContent: 'flex-end' }}>Total proyectado</div>
+            <div className="tabular-nums" style={{ fontSize: '1.85rem', fontWeight: 600, letterSpacing: '-0.03em', color: 'var(--text-main)', marginTop: '0.2rem' }}>
+              $<CountUp end={totalResumen} duration={0.9} separator="." />
             </div>
           </div>
 
           {isCurrentCalendarMonth && !isAlreadyPaid && (
-            <button 
-              className="primary" 
-              style={{ padding: '1rem 2rem', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#22c55e' }}
+            <button
+              type="button"
+              className="primary"
+              style={{ height: '38px', padding: '0 1.15rem' }}
               onClick={handleLiquidarMes}
               disabled={isLiquidating}
             >
-              {isLiquidating ? <CheckCircle2 size={20} className="spinner" /> : <Zap size={20} />}
-              {isLiquidating ? 'Liquidando...' : '¡Pagar Resumen Ahora!'}
+              {isLiquidating ? <CheckCircle2 size={16} className="spin" /> : <Zap size={16} />}
+              {isLiquidating ? 'Liquidando...' : 'Pagar Resumen'}
             </button>
           )}
 
           {(isAlreadyPaid || (!isCurrentCalendarMonth && selectedMonth < today.getMonth())) && (
-            <div style={{ padding: '0.5rem 1rem', fontSize: '0.9rem', color: '#10b981', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <CheckCircle2 size={16} /> Resumen Pagado
+            <div style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', color: '#4ADE80', background: 'rgba(34, 197, 94, 0.12)', borderRadius: '999px', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <CheckCircle2 size={14} /> Resumen Pagado
             </div>
           )}
         </div>
 
-        {/* LISTA DE CUOTAS */}
+        {/* Lista de Cuotas (Flat rows) */}
         <div className="glass-card list-section">
-          <div className="card-title" style={{ marginBottom: '1rem' }}><CreditCard size={16} color="#3b82f6" /> Compras del Mes (Cuotas / 1 Pago)</div>
+          <div className="card-title" style={{ marginBottom: '0.85rem' }}>Compras del mes (cuotas / 1 pago)</div>
           {cuotasActivas.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>No tenés consumos en cuotas para este mes.</div>
+            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+              No tenés consumos en cuotas para este mes.
+            </div>
           ) : (
-            <div className="expense-list">
-              <AnimatePresence>
-              {cuotasActivas.map(c => (
-                <motion.div 
-                  layout="position"
-                  initial={{ opacity: 0, y: 20, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95, y: -20 }}
-                  transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                  className="expense-item" 
-                  key={c.cuota_id}
-                >
-                  <div className="expense-info">
-                    <div className="expense-desc" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <span>{c.descripcion}</span>
+            <div className="expense-table">
+              <AnimatePresence initial={false}>
+                {cuotasActivas.map(c => (
+                  <motion.div
+                    layout="position"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="expense-row"
+                    key={c.cuota_id}
+                  >
+                    <div className="expense-row-left">
+                      <span className="expense-row-title">{c.descripcion}</span>
                       {c.cuotas_totales > 1 && (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.1rem 0.5rem', borderRadius: '1rem', background: 'rgba(59, 130, 246, 0.2)', color: '#60a5fa', border: '1px solid rgba(59, 130, 246, 0.3)' }}>
+                        <span className="expense-row-pill tabular-nums">
                           Cuota {c.numero_cuota}/{c.cuotas_totales}
                         </span>
                       )}
+                      <span className="expense-row-pill" style={{ cursor: 'default' }}>
+                        {c.categoria.replace(/_/g, ' ')}
+                      </span>
                     </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                      Comprado el {new Date(c.fecha_compra).toLocaleDateString('es-AR')} | {c.categoria.replace(/_/g, ' ')}
-                      {c.cuotas_totales > 1 && (
-                        <span style={{ marginLeft: '0.5rem', color: '#c084fc' }}>
-                          • Total compra: ${parseFloat(c.monto_total).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <div className="expense-amount" style={{ textAlign: 'right' }}>
-                      <span style={{ color: '#3b82f6', fontWeight: 700 }}>
+                    <div className="expense-row-right">
+                      <span className="expense-row-date">
+                        {new Date(c.fecha_compra).toLocaleDateString('es-AR', { month: 'short', day: 'numeric' })}
+                      </span>
+                      <span className="expense-row-amount">
                         ${parseFloat(c.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
                       </span>
-                      {c.cuotas_totales > 1 && <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>/ cuota</span>}
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className="icon-btn compact"
+                          onClick={() => setEditingItem({ id: c.cuota_id, tipo: 'cuota', descripcion: c.descripcion, monto: c.monto })}
+                          title="Editar compra"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      </div>
                     </div>
-                    <button className="icon-btn edit" onClick={() => setEditingItem({ id: c.cuota_id, tipo: 'cuota', descripcion: c.descripcion, monto: c.monto })} title="Editar Compra">
-                      <Pencil size={18} />
-                    </button>
-                  </div>
-                </motion.div>
-              ))}
+                  </motion.div>
+                ))}
               </AnimatePresence>
             </div>
           )}
         </div>
 
-        {/* LISTA DE SUSCRIPCIONES */}
-        <div className="glass-card list-section">
-          <div className="card-title" style={{ marginBottom: '1rem' }}><CheckCircle2 size={16} color="#ec4899" /> Suscripciones Fijas (Recurrentes)</div>
+        {/* Lista de Suscripciones (Flat rows) */}
+        <div className="glass-card chart-section">
+          <div className="card-title" style={{ marginBottom: '0.85rem' }}>Suscripciones fijas</div>
           {suscripciones.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>No hay suscripciones configuradas.</div>
+            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+              Sin suscripciones configuradas.
+            </div>
           ) : (
-            <div className="expense-list">
+            <div className="expense-table">
               {suscripciones.map(s => (
-                <div className="expense-item" key={s.id}>
-                  <div className="expense-info">
-                    <div className="expense-desc">{s.descripcion}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                      {s.categoria.replace(/_/g, ' ')}
-                    </div>
+                <div className="expense-row" key={s.id}>
+                  <div className="expense-row-left">
+                    <span className="expense-row-title">{s.descripcion}</span>
+                    {(s.moneda === 'USD' || s.monto_usd > 0) && (
+                      <span className="expense-row-pill tabular-nums">
+                        US$ {parseFloat(s.monto_usd || 0).toFixed(2)}
+                      </span>
+                    )}
                   </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                      <div className="expense-amount">
-                        {(s.moneda === 'USD' || s.monto_usd > 0) && (
-                          <span style={{ fontSize: '0.75rem', color: '#38bdf8', background: 'rgba(56, 189, 248, 0.15)', padding: '0.15rem 0.45rem', borderRadius: '0.3rem', border: '1px solid rgba(56, 189, 248, 0.3)', marginRight: '0.5rem', fontWeight: 600 }}>
-                            US$ {parseFloat(s.monto_usd || 0).toFixed(2)}
-                          </span>
-                        )}
-                        <span style={{ color: '#ec4899' }}>${parseFloat(s.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })} /mes</span>
-                      </div>
-                    <button className="icon-btn edit" onClick={() => setEditingItem({ id: s.id, tipo: 'suscripcion', descripcion: s.descripcion, monto: s.monto })} title="Editar o Eliminar Suscripción">
-                      <Pencil size={18} />
-                    </button>
+                  <div className="expense-row-right">
+                    <span className="expense-row-amount">
+                      ${parseFloat(s.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                    </span>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="icon-btn compact"
+                        onClick={() => setEditingItem({ id: s.id, tipo: 'suscripcion', descripcion: s.descripcion, monto: s.monto })}
+                        title="Editar o eliminar"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -403,40 +400,37 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
           )}
         </div>
 
-        {/* PROYECCIÓN PRÓXIMOS 6 MESES */}
+        {/* Proyección próximos 6 meses */}
         <div className="glass-card" style={{ gridColumn: '1 / -1' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div className="card-title" style={{ marginBottom: 0 }}>
-              <TrendingUp size={16} color="#8b5cf6" />
-              Proyección de Compromisos (Próximos 6 Meses)
-            </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Cuotas pendientes + Suscripciones fijas
+            <div className="card-title">Proyección de compromisos (próximos 6 meses)</div>
+            <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+              Cuotas pendientes + suscripciones fijas
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.85rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' }}>
             {proyeccion6Meses.map((p, idx) => {
               const barPct = Math.max(p.total > 0 ? 8 : 0, Math.round((p.total / maxProyeccion) * 100));
               return (
                 <div
                   key={p.key}
                   style={{
-                    padding: '0.85rem',
-                    borderRadius: '0.75rem',
-                    background: idx === 0 ? 'rgba(139, 92, 246, 0.14)' : 'rgba(15, 23, 42, 0.5)',
-                    border: idx === 0 ? '1px solid rgba(139, 92, 246, 0.4)' : '1px solid var(--border-color)'
+                    padding: '0.8rem 0.9rem',
+                    borderRadius: '8px',
+                    background: 'var(--bg-elevated)',
+                    border: idx === 0 ? '1px solid rgba(94, 106, 210, 0.45)' : '1px solid var(--border-subtle)'
                   }}
                 >
-                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: idx === 0 ? '#e9d5ff' : 'var(--text-muted)' }}>{p.label}</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 800, margin: '0.3rem 0', color: '#fff' }}>
+                  <div style={{ fontSize: '0.74rem', fontWeight: 600, color: idx === 0 ? '#C7D2FE' : 'var(--text-secondary)' }}>{p.label}</div>
+                  <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 600, margin: '0.25rem 0', color: 'var(--text-main)' }}>
                     ${p.total.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
                   </div>
-                  <div style={{ width: '100%', height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.45rem' }}>
-                    <div style={{ width: `${barPct}%`, height: '100%', background: 'linear-gradient(90deg, #8b5cf6, #3b82f6)', borderRadius: '999px' }} />
+                  <div style={{ width: '100%', height: '3px', background: 'rgba(255,255,255,0.07)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.4rem' }}>
+                    <div style={{ width: `${barPct}%`, height: '100%', background: idx === 0 ? '#5E6AD2' : '#52525B', borderRadius: '999px' }} />
                   </div>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                    Cuotas: ${p.cuotas.toLocaleString('es-AR', { maximumFractionDigits: 0 })} • Suscr: ${p.suscripciones.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                  <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                    Cuotas ${p.cuotas.toLocaleString('es-AR', { maximumFractionDigits: 0 })} · Suscr ${p.suscripciones.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
                   </div>
                 </div>
               );
@@ -447,9 +441,9 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
 
       {isConfiguring && (
         <div className="modal-overlay" onClick={() => setIsConfiguring(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h2 style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Calendar color="#8b5cf6" /> Fechas del Resumen
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '420px' }}>
+            <h2 style={{ fontSize: '1.05rem', fontWeight: 600, marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Calendar size={16} color="#A1A1AA" /> Fechas del Resumen
             </h2>
             <form onSubmit={handleSaveConfig}>
               <div className="form-group">
@@ -471,9 +465,9 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
 
       {editingItem && (
         <div className="modal-overlay" onClick={() => setEditingItem(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h2 style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Pencil color="#8b5cf6" /> Editar {editingItem.tipo === 'cuota' ? 'Compra' : 'Suscripción'}
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+            <h2 style={{ fontSize: '1.05rem', fontWeight: 600, marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Pencil size={16} color="#A1A1AA" /> Editar {editingItem.tipo === 'cuota' ? 'Compra' : 'Suscripción'}
             </h2>
             <form onSubmit={handleSaveEdit}>
               <div className="form-group">
@@ -484,11 +478,10 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
                 <label>Monto</label>
                 <input type="number" step="0.01" name="monto" defaultValue={editingItem.monto} required />
               </div>
-              <div className="modal-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <button 
-                  type="button" 
-                  className="secondary" 
-                  style={{ color: '#ef4444', display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid rgba(239, 68, 68, 0.3)' }}
+              <div className="modal-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="danger-ghost"
                   onClick={() => {
                     if (editingItem.tipo === 'cuota') {
                       handleDeleteCuota(editingItem.id);
@@ -498,9 +491,9 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
                     }
                   }}
                 >
-                  <Trash2 size={16} /> Eliminar {editingItem.tipo === 'cuota' ? 'Compra' : 'Suscripción'}
+                  <Trash2 size={14} /> Eliminar
                 </button>
-                <div style={{ display: 'flex', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
                   <button type="button" className="secondary" onClick={() => setEditingItem(null)}>Cancelar</button>
                   <button type="submit" className="primary">Guardar</button>
                 </div>

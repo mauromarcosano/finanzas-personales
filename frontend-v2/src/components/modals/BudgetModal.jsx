@@ -60,34 +60,34 @@ const BudgetModal = ({
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '580px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-          <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1.25rem' }}>
-            <Target color="#8b5cf6" size={22} /> Presupuestos del Mes
+      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+          <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1.05rem', fontWeight: 600 }}>
+            <Target size={17} color="#A1A1AA" /> Presupuestos del Mes
           </h2>
-          <button type="button" className="icon-btn" onClick={onClose} title="Cerrar">
-            <X size={18} />
+          <button type="button" className="icon-btn compact" onClick={onClose} title="Cerrar">
+            <X size={16} />
           </button>
         </div>
 
-        <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '1.25rem', lineHeight: 1.45 }}>
-          Definí un tope mensual global o por categoría (dejá vacío o en 0 para quitar). Te avisamos por Telegram cuando cruces el <b>80%</b> y el <b>100%</b>.
+        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1rem', lineHeight: 1.45 }}>
+          Definí un tope mensual global o por categoría (dejá vacío o en 0 para quitar). Te avisamos por Telegram al cruzar el <b>80%</b> y <b>100%</b>.
         </p>
 
-        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
           <div style={{
-            padding: '0.9rem 1rem',
-            borderRadius: '0.75rem',
-            background: 'rgba(139, 92, 246, 0.12)',
-            border: '1px solid rgba(139, 92, 246, 0.35)',
+            padding: '0.8rem 0.9rem',
+            borderRadius: '8px',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-color)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: '1rem'
           }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#e9d5ff' }}>💰 Presupuesto Global del Mes</div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text-main)' }}>Presupuesto Global del Mes</div>
+              <div className="tabular-nums" style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
                 Gastado este mes: ${totalMes.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
               </div>
             </div>
@@ -98,30 +98,31 @@ const BudgetModal = ({
               placeholder="Ej: 600000"
               value={values.__GLOBAL__ || ''}
               onChange={e => handleChange('__GLOBAL__', e.target.value)}
+              className="tabular-nums"
               style={{
-                width: '150px',
-                padding: '0.5rem 0.75rem',
-                borderRadius: '0.5rem',
-                background: 'rgba(15, 23, 42, 0.85)',
-                border: '1px solid rgba(139, 92, 246, 0.4)',
-                color: '#fff',
-                fontSize: '0.9rem',
-                textAlign: 'right'
+                width: '140px',
+                height: '34px',
+                padding: '0 0.65rem',
+                borderRadius: '6px',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-main)',
+                fontSize: '0.85rem',
+                textAlign: 'right',
+                outline: 'none'
               }}
             />
           </div>
 
-          <div style={{ maxHeight: '42vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingRight: '0.25rem' }}>
+          <div style={{ maxHeight: '40vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border-subtle)' }}>
             {categoriasConfig.map(cat => {
               const spent = categoryTotalsMap[cat.id] || 0;
               return (
                 <div
                   key={cat.id}
                   style={{
-                    padding: '0.7rem 0.9rem',
-                    borderRadius: '0.65rem',
-                    background: 'rgba(15, 23, 42, 0.55)',
-                    border: '1px solid var(--border-color)',
+                    padding: '0.6rem 0.25rem',
+                    borderBottom: '1px solid var(--border-subtle)',
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
@@ -129,8 +130,8 @@ const BudgetModal = ({
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>{cat.label}</div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                    <div style={{ fontWeight: 500, fontSize: '0.84rem', color: 'var(--text-main)' }}>{cat.label}</div>
+                    <div className="tabular-nums" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                       Actual: ${spent.toLocaleString('es-AR', { maximumFractionDigits: 0 })}
                     </div>
                   </div>
@@ -141,15 +142,18 @@ const BudgetModal = ({
                     placeholder="Sin límite"
                     value={values[cat.id] || ''}
                     onChange={e => handleChange(cat.id, e.target.value)}
+                    className="tabular-nums"
                     style={{
-                      width: '140px',
-                      padding: '0.45rem 0.65rem',
-                      borderRadius: '0.5rem',
-                      background: 'rgba(30, 41, 59, 0.75)',
+                      width: '135px',
+                      height: '32px',
+                      padding: '0 0.6rem',
+                      borderRadius: '6px',
+                      background: 'var(--bg-elevated)',
                       border: '1px solid var(--border-color)',
-                      color: '#fff',
-                      fontSize: '0.85rem',
-                      textAlign: 'right'
+                      color: 'var(--text-main)',
+                      fontSize: '0.82rem',
+                      textAlign: 'right',
+                      outline: 'none'
                     }}
                   />
                 </div>
@@ -157,10 +161,10 @@ const BudgetModal = ({
             })}
           </div>
 
-          <div className="modal-actions" style={{ marginTop: '0.75rem' }}>
+          <div className="modal-actions">
             <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
-            <button type="submit" className="primary" disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Save size={15} /> {saving ? 'Guardando...' : 'Guardar Presupuestos'}
+            <button type="submit" className="primary" disabled={saving}>
+              <Save size={14} /> {saving ? 'Guardando...' : 'Guardar'}
             </button>
           </div>
         </form>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
 
@@ -20,7 +20,7 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
         categoria: formData.get('categoria'),
         subcategoria: formData.get('subcategoria')
       };
-      
+
       try {
         const res = await fetch(`${API_BASE}/api/suscripciones`, {
           method: 'POST',
@@ -38,27 +38,31 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
       }
       return;
     }
-    
-    // Si no es suscripción, mandamos todo al App.js normal.
+
     handleSaveCreate(e, isSuscripcion);
   };
 
   return (
     <div className="modal-overlay" onClick={() => setIsCreating(false)}>
       <div className="modal-content" onClick={e => e.stopPropagation()}>
-        <h2 style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          <Plus size={20} color="var(--primary)" /> Nuevo Registro {currentTab === 'tarjetas' && '(Tarjeta)'}
-        </h2>
-        
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <Plus size={16} color="#A1A1AA" /> Nuevo Registro {currentTab === 'tarjetas' && '(Tarjeta)'}
+          </h2>
+          <button type="button" className="icon-btn compact" onClick={() => setIsCreating(false)}>
+            <X size={16} />
+          </button>
+        </div>
+
         {currentTab === 'tarjetas' && (
-          <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', padding: '0.5rem', background: 'rgba(255,255,255,0.05)', borderRadius: '0.5rem' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', flex: 1 }}>
-              <input type="radio" name="tipo_gasto" checked={!isSuscripcion} onChange={() => setIsSuscripcion(false)} />
+          <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.25rem', padding: '0.45rem 0.65rem', background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: '8px', fontSize: '0.82rem' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer', flex: 1 }}>
+              <input type="radio" name="tipo_gasto" checked={!isSuscripcion} onChange={() => setIsSuscripcion(false)} style={{ accentColor: '#5E6AD2' }} />
               Compra Única / Cuotas
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', flex: 1 }}>
-              <input type="radio" name="tipo_gasto" checked={isSuscripcion} onChange={() => setIsSuscripcion(true)} />
-              Suscripción Fija (Mes a Mes)
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer', flex: 1 }}>
+              <input type="radio" name="tipo_gasto" checked={isSuscripcion} onChange={() => setIsSuscripcion(true)} style={{ accentColor: '#5E6AD2' }} />
+              Suscripción Fija (Mensual)
             </label>
           </div>
         )}
@@ -67,81 +71,83 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
           <div className="form-grid-2">
             <div className="form-group">
               <label>Descripción</label>
-              <input type="text" name="descripcion" required placeholder={isSuscripcion ? "Ej: Spotify, Netflix, Seguro" : "Ej: Supermercado"} />
+              <input type="text" name="descripcion" required placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : 'Ej: Supermercado'} />
             </div>
             <div className="form-group">
               <label>Monto ($)</label>
-              <input 
-                type="number" 
-                step="0.01" 
-                name="monto" 
-                required 
-                placeholder={isSuscripcion ? "Ej: 5000 (mensual)" : "Ej: 47000"} 
+              <input
+                type="number"
+                step="0.01"
+                name="monto"
+                required
+                className="tabular-nums"
+                placeholder={isSuscripcion ? 'Ej: 5000 (mensual)' : 'Ej: 47000'}
                 onChange={e => setMontoValue(parseFloat(e.target.value) || 0)}
               />
             </div>
           </div>
-          
+
           {currentTab === 'tarjetas' && !isSuscripcion && (
             <>
               <div className="form-grid-3">
                 <div className="form-group">
                   <label>Método de Pago</label>
                   <select name="metodo_pago" defaultValue="Tarjeta_Credito" id="create_metodo_pago">
-                    <option value="Tarjeta_Credito">💳 Tarjeta de Crédito</option>
+                    <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
                     <option value="Debito_Efectivo">Débito / Efectivo</option>
                   </select>
                 </div>
-                
+
                 <div className="form-group">
                   <label>Total de Cuotas</label>
-                  <input 
-                    type="number" 
-                    name="cuotas" 
-                    defaultValue="1" 
-                    min="1" 
-                    max="24" 
-                    onChange={e => setCuotasValue(parseInt(e.target.value) || 1)}
+                  <input
+                    type="number"
+                    name="cuotas"
+                    defaultValue="1"
+                    min="1"
+                    max="24"
+                    className="tabular-nums"
+                    onChange={e => setCuotasValue(parseInt(e.target.value, 10) || 1)}
                   />
                 </div>
 
                 <div className="form-group">
-                  <label>¿Por cuál cuota vas?</label>
-                  <input type="number" name="cuota_actual" defaultValue="1" min="1" max="24" />
+                  <label>Cuota actual</label>
+                  <input type="number" name="cuota_actual" defaultValue="1" min="1" max="24" className="tabular-nums" />
                 </div>
               </div>
 
               {cuotasValue > 1 && (
-                <div style={{ background: 'rgba(139, 92, 246, 0.1)', border: '1px solid rgba(139, 92, 246, 0.3)', padding: '0.85rem', borderRadius: '0.6rem', marginBottom: '1rem' }}>
-                  <label style={{ fontSize: '0.8rem', fontWeight: 600, display: 'block', marginBottom: '0.5rem', color: '#c084fc' }}>
-                    El monto ingresado ($ {montoValue.toLocaleString('es-AR')}) corresponde a:
-                  </label>
-                  <div style={{ display: 'flex', gap: '1.5rem', fontSize: '0.85rem', flexWrap: 'wrap' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
-                      <input type="radio" name="monto_tipo" value="por_cuota" checked={montoTipo === 'por_cuota'} onChange={() => setMontoTipo('por_cuota')} />
-                      El precio de CADA cuota
+                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', padding: '0.8rem', borderRadius: '8px', marginBottom: '1rem' }}>
+                  <div className="tabular-nums" style={{ fontSize: '0.78rem', fontWeight: 500, marginBottom: '0.45rem', color: 'var(--text-main)' }}>
+                    El monto (${montoValue.toLocaleString('es-AR')}) corresponde a:
+                  </div>
+                  <div style={{ display: 'flex', gap: '1.25rem', fontSize: '0.8rem', flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                      <input type="radio" name="monto_tipo" value="por_cuota" checked={montoTipo === 'por_cuota'} onChange={() => setMontoTipo('por_cuota')} style={{ accentColor: '#5E6AD2' }} />
+                      Precio de cada cuota
                     </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
-                      <input type="radio" name="monto_tipo" value="total" checked={montoTipo === 'total'} onChange={() => setMontoTipo('total')} />
-                      El precio TOTAL de la compra
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                      <input type="radio" name="monto_tipo" value="total" checked={montoTipo === 'total'} onChange={() => setMontoTipo('total')} style={{ accentColor: '#5E6AD2' }} />
+                      Precio total de la compra
                     </label>
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
+                  <div className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
                     {montoTipo === 'por_cuota' ? (
-                      <span>💡 Cálculo: {cuotasValue} cuotas de ${montoValue.toLocaleString('es-AR')} = <b>Monto total ${(montoValue * cuotasValue).toLocaleString('es-AR')}</b></span>
+                      <span>{cuotasValue} cuotas de ${montoValue.toLocaleString('es-AR')} = <b style={{ color: 'var(--text-main)' }}>${(montoValue * cuotasValue).toLocaleString('es-AR')}</b></span>
                     ) : (
-                      <span>💡 Cálculo: Monto total ${montoValue.toLocaleString('es-AR')} = <b>{cuotasValue} cuotas de ${(montoValue / (cuotasValue || 1)).toLocaleString('es-AR', { maximumFractionDigits: 2 })}</b></span>
+                      <span>Total ${montoValue.toLocaleString('es-AR')} = <b style={{ color: 'var(--text-main)' }}>{cuotasValue} cuotas de ${(montoValue / (cuotasValue || 1)).toLocaleString('es-AR', { maximumFractionDigits: 2 })}</b></span>
                     )}
                   </div>
                 </div>
               )}
             </>
           )}
-          
+
           <div className="form-grid-3">
             <div className="form-group">
               <label>Fecha</label>
-              <input type="date" name="fecha" defaultValue={new Date().toLocaleDateString('en-CA')} required />
+              <input type="date" name="fecha" defaultValue={new Date().toLocaleDateString('en-CA')} required className="tabular-nums" />
             </div>
             <div className="form-group">
               <label>Categoría</label>
@@ -170,6 +176,7 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
               </select>
             </div>
           </div>
+
           <div className="modal-actions">
             <button type="button" className="secondary" onClick={() => setIsCreating(false)}>Cancelar</button>
             <button type="submit" className="primary">Guardar</button>

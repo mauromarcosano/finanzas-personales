@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Bell, X, Check, Clock, Send } from 'lucide-react';
-
-const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:3000' : '';
+import { API_BASE } from '../../config';
 
 const ReminderModal = ({ isOpen, onClose }) => {
   const [hora, setHora] = useState('21:30');
@@ -35,8 +34,8 @@ const ReminderModal = ({ isOpen, onClose }) => {
         body: JSON.stringify({ hora, activo })
       });
       if (res.ok) {
-        setMessage({ type: 'success', text: '¡Ajustes guardados correctamente! ⏰' });
-        setTimeout(() => onClose(), 1500);
+        setMessage({ type: 'success', text: 'Ajustes guardados correctamente.' });
+        setTimeout(() => onClose(), 1200);
       } else {
         throw new Error('Error al guardar');
       }
@@ -54,7 +53,7 @@ const ReminderModal = ({ isOpen, onClose }) => {
       const res = await fetch(`${API_BASE}/api/recordatorio/test`, { method: 'POST' });
       const data = await res.json();
       if (res.ok && data.success) {
-        setMessage({ type: 'success', text: '📲 Notificación de prueba enviada a Telegram. ¡Revisá tu chat!' });
+        setMessage({ type: 'success', text: 'Notificación de prueba enviada a Telegram.' });
       } else {
         throw new Error(data.error || 'Error enviando prueba');
       }
@@ -67,116 +66,86 @@ const ReminderModal = ({ isOpen, onClose }) => {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="glass-card modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px', width: '90%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div className="ai-icon-container" style={{ background: 'rgba(139, 92, 246, 0.15)', borderColor: 'rgba(139, 92, 246, 0.3)' }}>
-              <Bell size={22} color="#8b5cf6" />
-            </div>
+      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <Bell size={17} color="#A1A1AA" />
             <div>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>Recordatorio Diario</h2>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Notificaciones automáticas por Telegram</div>
+              <h2 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>Recordatorio Diario</h2>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Notificaciones por Telegram</div>
             </div>
           </div>
-          <button className="icon-btn" onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}>
-            <X size={20} color="var(--text-muted)" />
+          <button type="button" className="icon-btn compact" onClick={onClose}>
+            <X size={16} />
           </button>
         </div>
 
         <form onSubmit={handleSave}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', margin: '1rem 0' }}>
-            {/* Activar / Desactivar Toggle */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(30, 41, 59, 0.5)', padding: '0.85rem 1rem', borderRadius: '0.75rem', border: '1px solid var(--border-color)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', margin: '0.75rem 0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-elevated)', padding: '0.8rem 0.95rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Estado del Recordatorio</div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {activo ? '🟢 Recibirás aviso diario por Telegram' : '🔴 Recordatorios desactivados'}
+                <div style={{ fontWeight: 500, fontSize: '0.86rem' }}>Estado del Recordatorio</div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                  {activo ? 'Activo — recibirás aviso diario' : 'Desactivado'}
                 </div>
               </div>
-              <input 
-                type="checkbox" 
-                checked={activo} 
+              <input
+                type="checkbox"
+                checked={activo}
                 onChange={e => setActivo(e.target.checked)}
-                style={{ width: '20px', height: '20px', accentColor: '#8b5cf6', cursor: 'pointer' }}
+                style={{ width: '18px', height: '18px', accentColor: '#5E6AD2', cursor: 'pointer' }}
               />
             </div>
 
-            {/* Selección de Hora */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <Clock size={16} color="#8b5cf6" /> Hora del Recordatorio Nocturno
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Clock size={12} /> Hora del Recordatorio (ARG)
               </label>
-              <select 
-                value={hora} 
+              <select
+                value={hora}
                 onChange={e => setHora(e.target.value)}
                 disabled={!activo}
-                style={{
-                  width: '100%',
-                  padding: '0.65rem 0.85rem',
-                  borderRadius: '0.5rem',
-                  background: 'rgba(15, 23, 42, 0.8)',
-                  color: 'var(--text-main)',
-                  border: '1px solid var(--border-color)',
-                  fontSize: '0.9rem',
-                  outline: 'none',
-                  opacity: activo ? 1 : 0.5
-                }}
+                style={{ opacity: activo ? 1 : 0.5 }}
               >
-                <option value="20:00">20:00 hs (8:00 PM)</option>
-                <option value="20:30">20:30 hs (8:30 PM)</option>
-                <option value="21:00">21:00 hs (9:00 PM)</option>
-                <option value="21:30">21:30 hs (9:30 PM) - Recomendado</option>
-                <option value="22:00">22:00 hs (10:00 PM)</option>
-                <option value="22:30">22:30 hs (10:30 PM)</option>
-                <option value="23:00">23:00 hs (11:00 PM)</option>
+                <option value="20:00">20:00 hs</option>
+                <option value="20:30">20:30 hs</option>
+                <option value="21:00">21:00 hs</option>
+                <option value="21:30">21:30 hs (Recomendado)</option>
+                <option value="22:00">22:00 hs</option>
+                <option value="22:30">22:30 hs</option>
+                <option value="23:00">23:00 hs</option>
               </select>
             </div>
 
-            {/* Botón para Probar Notificación de Telegram */}
             <button
               type="button"
+              className="secondary"
               onClick={handleTestNotification}
               disabled={testing}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justify: 'center',
-                gap: '0.5rem',
-                padding: '0.65rem 1rem',
-                borderRadius: '0.5rem',
-                background: 'rgba(139, 92, 246, 0.15)',
-                color: '#8b5cf6',
-                border: '1px solid rgba(139, 92, 246, 0.3)',
-                fontWeight: 600,
-                fontSize: '0.85rem',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease'
-              }}
+              style={{ width: '100%' }}
             >
-              <Send size={15} /> {testing ? 'Enviando prueba...' : '🧪 Enviar Notificación de Prueba Ahora'}
+              <Send size={14} /> {testing ? 'Enviando prueba...' : 'Enviar notificación de prueba'}
             </button>
 
-            {/* Feedback Message */}
             {message && (
               <div style={{
-                padding: '0.65rem 0.85rem',
-                borderRadius: '0.5rem',
-                fontSize: '0.85rem',
-                fontWeight: 500,
+                padding: '0.6rem 0.8rem',
+                borderRadius: '8px',
+                fontSize: '0.8rem',
                 textAlign: 'center',
-                backgroundColor: message.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                color: message.type === 'success' ? '#10b981' : '#ef4444',
-                border: message.type === 'success' ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)'
+                backgroundColor: message.type === 'success' ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                color: message.type === 'success' ? '#4ADE80' : '#F87171',
+                border: message.type === 'success' ? '1px solid rgba(34, 197, 94, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'
               }}>
                 {message.text}
               </div>
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)' }}>
-            <button type="button" className="secondary" onClick={onClose} style={{ fontSize: '0.8rem' }}>Cancelar</button>
-            <button type="submit" className="primary" disabled={loading} style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Check size={14} /> Guardar Ajustes
+          <div className="modal-actions">
+            <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+            <button type="submit" className="primary" disabled={loading}>
+              <Check size={14} /> Guardar
             </button>
           </div>
         </form>
@@ -186,4 +155,3 @@ const ReminderModal = ({ isOpen, onClose }) => {
 };
 
 export default ReminderModal;
-

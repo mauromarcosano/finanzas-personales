@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, Calendar, FileText, Settings, Lock, RefreshCw } from 'lucide-react';
+import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, FileText, Settings, Lock, RefreshCw, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import './index.css';
 
@@ -191,7 +191,7 @@ function App() {
 
     const chartTotal = total || 1;
     let currentOffset = 0;
-    const colors = ['#8b5cf6', '#14b8a6', '#f97316', '#3b82f6', '#ec4899', '#eab308', '#22c55e', '#ef4444', '#10b981', '#6366f1'];
+    const colors = ['#5E6AD2', '#3B82F6', '#14B8A6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
     
     const sortedCategories = Object.entries(categoryTotals)
       .sort((a, b) => b[1] - a[1])
@@ -410,215 +410,120 @@ function App() {
   return (
     <div className="dashboard-container">
       <header className="app-header">
-        <div className="app-header-title">
-          <h1 style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <img src="/logo.jpg" alt="Logo" style={{ width: '48px', height: '48px', borderRadius: '12px', objectFit: 'cover' }} />
-            Mis Finanzas
-          </h1>
-          <div className="subtitle">Estado Financiero en Tiempo Real</div>
+        <div className="app-header-left">
+          <div className="brand-mark">
+            <Wallet size={16} />
+          </div>
+          <h1>Mis Finanzas</h1>
         </div>
-        
+
+        <div className="segmented-control" role="tablist" aria-label="Vista principal">
+          <button
+            type="button"
+            className={`segmented-btn ${currentTab === 'dashboard' ? 'active' : ''}`}
+            onClick={() => setCurrentTab('dashboard')}
+          >
+            Dashboard
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${currentTab === 'tarjetas' ? 'active' : ''}`}
+            onClick={() => {
+              setCurrentTab('tarjetas');
+              fetchCuotas();
+            }}
+          >
+            Tarjetas
+          </button>
+        </div>
+
         <div className="app-header-actions">
-          <button 
-            className="ai-magic-btn"
-            onClick={() => setIsAiModalOpen(true)}
-            title="Pedir una opinión inteligente a la IA sobre tus gastos"
-          >
-            <Sparkles size={16} className="sparkle-icon" />
-            <span>Análisis IA</span>
-          </button>
-
-          <button 
-            className="icon-btn"
-            onClick={() => setIsScanModalOpen(true)}
-            title="Escanear resumen de tarjeta o factura en PDF/Imagen con IA"
-            style={{ 
-              background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(13, 148, 136, 0.2))', 
-              border: '1px solid rgba(16, 185, 129, 0.4)', 
-              borderRadius: '0.75rem', 
-              padding: '0.5rem 0.85rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              color: '#34d399',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              boxShadow: '0 4px 12px rgba(16, 185, 129, 0.15)',
-              transition: 'all 0.2s ease'
-            }}
-          >
-            <FileText size={16} color="#34d399" />
-            <span>Escanear Resumen</span>
-          </button>
-
-          <button
-            className="icon-btn"
-            onClick={() => setIsReminderModalOpen(true)}
-            title="Configurar recordatorio diario de gastos por Telegram"
-            style={{ 
-              background: 'rgba(30, 41, 59, 0.6)', 
-              border: '1px solid var(--border-color)', 
-              borderRadius: '0.75rem', 
-              padding: '0.5rem 0.75rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              color: 'var(--text-main)',
-              fontSize: '0.85rem',
-              fontWeight: 600
-            }}
-          >
-            <Bell size={16} color="#8b5cf6" />
-            <span>Recordatorio</span>
-          </button>
-
-          <button
-            className="icon-btn"
-            onClick={() => refreshAllData(true)}
-            title="Actualizar datos ahora"
-            disabled={isRefreshing}
-            style={{ 
-              background: 'rgba(30, 41, 59, 0.6)', 
-              border: '1px solid var(--border-color)', 
-              borderRadius: '0.75rem', 
-              padding: '0.5rem 0.75rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-main)',
-              cursor: isRefreshing ? 'wait' : 'pointer'
-            }}
-          >
-            <RefreshCw size={17} color="#94a3b8" className={isRefreshing ? 'spin' : ''} />
-          </button>
-
-          <button
-            className="icon-btn"
-            onClick={() => setIsConfigModalOpen(true)}
-            title="Configurar Categorías"
-            style={{ 
-              background: 'rgba(30, 41, 59, 0.6)', 
-              border: '1px solid var(--border-color)', 
-              borderRadius: '0.75rem', 
-              padding: '0.5rem 0.75rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-main)',
-              cursor: 'pointer'
-            }}
-          >
-            <Settings size={18} color="#94a3b8" />
-          </button>
-
-          {getIsAuthenticated() && (
+          <div className="month-picker">
             <button
-              className="icon-btn"
-              onClick={() => {
-                logoutUser();
-                setIsAuthenticated(false);
-              }}
-              title="Bloquear pantalla / Cerrar sesión"
-              style={{ 
-                background: 'rgba(239, 68, 68, 0.12)', 
-                border: '1px solid rgba(239, 68, 68, 0.3)', 
-                borderRadius: '0.75rem', 
-                padding: '0.5rem 0.75rem',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#ef4444',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease'
-              }}
+              type="button"
+              className="icon-btn compact"
+              onClick={prevMonth}
+              title="Mes anterior"
             >
-              <Lock size={18} color="#ef4444" />
+              <ChevronLeft size={15} />
             </button>
-          )}
-
-          <div className="tabs tabs-mobile-wrapper" style={{ display: 'flex', gap: '0.25rem', background: 'rgba(30, 41, 59, 0.6)', padding: '0.25rem', borderRadius: '0.75rem', border: '1px solid var(--border-color)' }}>
-            <button 
-              style={{ background: currentTab === 'dashboard' ? 'var(--primary)' : 'transparent', color: currentTab === 'dashboard' ? '#fff' : 'var(--text-muted)', border: 'none', padding: '0.5rem 1rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 600, transition: 'all 0.2s' }}
-              onClick={() => setCurrentTab('dashboard')}
+            <div className="month-picker-label">
+              {capitalizedMonth} <span style={{ color: 'var(--text-muted)' }}>{currentDate.getFullYear()}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn compact"
+              onClick={nextMonth}
+              title="Mes siguiente"
             >
-              Dashboard
-            </button>
-            <button 
-              style={{ background: currentTab === 'tarjetas' ? 'var(--primary)' : 'transparent', color: currentTab === 'tarjetas' ? '#fff' : 'var(--text-muted)', border: 'none', padding: '0.5rem 1rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 600, transition: 'all 0.2s' }}
-              onClick={() => {
-                setCurrentTab('tarjetas');
-                fetchCuotas();
-              }}
-            >
-              Tarjetas
+              <ChevronRight size={15} />
             </button>
           </div>
 
-          <div className="date-navigator" style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            background: 'rgba(30, 41, 59, 0.7)',
-            border: '1px solid var(--border-color)',
-            borderRadius: '0.85rem',
-            padding: '0.35rem 0.6rem',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-            backdropFilter: 'blur(10px)'
-          }}>
-            <button 
-              className="icon-btn" 
-              onClick={prevMonth}
-              title="Mes anterior"
-              style={{
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '0.5rem',
-                padding: '0.3rem',
-                color: 'var(--text-main)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
-              }}
-            >
-              <ChevronLeft size={18} />
-            </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => setIsCreating(true)}
+          >
+            <Plus size={15} />
+            <span>Nuevo Gasto</span>
+          </button>
 
-            <div style={{ 
-              fontWeight: 700, 
-              fontSize: '0.95rem', 
-              minWidth: '135px', 
-              textAlign: 'center',
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.35rem'
-            }}>
-              <Calendar size={15} color="#8b5cf6" />
-              <span>{capitalizedMonth}</span>
-              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>{currentDate.getFullYear()}</span>
-            </div>
-
-            <button 
-              className="icon-btn" 
-              onClick={nextMonth}
-              title="Mes siguiente"
-              style={{
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '0.5rem',
-                padding: '0.3rem',
-                color: 'var(--text-main)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
-              }}
+          <div className="header-tools">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setIsAiModalOpen(true)}
+              title="Análisis IA"
             >
-              <ChevronRight size={18} />
+              <Sparkles size={16} />
             </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setIsScanModalOpen(true)}
+              title="Escanear Resumen (PDF / Imagen)"
+            >
+              <FileText size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setIsReminderModalOpen(true)}
+              title="Recordatorio por Telegram"
+            >
+              <Bell size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => refreshAllData(true)}
+              title="Actualizar datos"
+              disabled={isRefreshing}
+            >
+              <RefreshCw size={16} className={isRefreshing ? 'spin' : ''} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setIsConfigModalOpen(true)}
+              title="Configuración y Categorías"
+            >
+              <Settings size={16} />
+            </button>
+            {getIsAuthenticated() && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  logoutUser();
+                  setIsAuthenticated(false);
+                }}
+                title="Bloquear sesión"
+              >
+                <Lock size={16} />
+              </button>
+            )}
           </div>
         </div>
       </header>
