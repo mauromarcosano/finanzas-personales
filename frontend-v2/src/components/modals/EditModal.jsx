@@ -3,9 +3,9 @@ import { Pencil, Trash2 } from 'lucide-react';
 
 const EditModal = ({ editingGasto, setEditingGasto, handleSaveEdit, handleDelete, categoriasConfig }) => {
   const [selectedCat, setSelectedCat] = React.useState(editingGasto.categoria || (categoriasConfig?.[0]?.id) || 'Otros');
-  const onDeleteClick = () => {
-    if (window.confirm('¿Estás seguro de que querés borrar este gasto?')) {
-      handleDelete(editingGasto.id);
+  const onDeleteClick = async () => {
+    const deleted = await handleDelete(editingGasto.id);
+    if (deleted) {
       setEditingGasto(null);
     }
   };

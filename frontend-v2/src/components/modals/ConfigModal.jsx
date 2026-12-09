@@ -722,7 +722,8 @@ export default function ConfigModal({ isOpen, onClose, categorias, setCategorias
               onClick={async () => {
                 if (newPinVal.trim().length >= 4) {
                   try {
-                    const res = await fetch(`${API_BASE}/api/auth/setup`, {
+                    const endpoint = pinActive ? 'change' : 'setup';
+                    const res = await fetch(`${API_BASE}/api/auth/${endpoint}`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ pin: newPinVal.trim() })
@@ -734,15 +735,16 @@ export default function ConfigModal({ isOpen, onClose, categorias, setCategorias
                       setShowPinChange(false);
                       setNewPinVal('');
                       setPinMsg('¡PIN guardado correctamente!');
+                      toast.success('¡PIN guardado correctamente!');
                       setTimeout(() => setPinMsg(''), 2000);
                     } else {
-                      alert(data.error || 'Error al guardar el PIN');
+                      toast.error(data.error || 'Error al guardar el PIN');
                     }
                   } catch (e) {
-                    alert('Error de red');
+                    toast.error('Error de red');
                   }
                 } else {
-                  alert('El PIN debe tener al menos 4 caracteres.');
+                  toast.error('El PIN debe tener al menos 4 caracteres.');
                 }
               }}
               style={{

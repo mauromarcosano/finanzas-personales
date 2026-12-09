@@ -43,11 +43,19 @@ const TarjetasBandeja = ({ cuotasPendientes, fetchCuotas, setIsCreating, current
         body: JSON.stringify(updated)
       });
       if (res.ok) {
-        setConfig(await res.json());
+        const data = await res.json();
+        setConfig({
+          fecha_cierre: data.fecha_cierre || updated.fecha_cierre,
+          fecha_vencimiento: data.fecha_vencimiento || updated.fecha_vencimiento
+        });
         setIsConfiguring(false);
+        toast.success('Fechas de tarjeta actualizadas');
+      } else {
+        toast.error('Error al guardar fechas de tarjeta');
       }
     } catch (err) {
       console.error(err);
+      toast.error('Error de conexión al guardar fechas');
     }
   };
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
+import { toast } from 'sonner';
 import { API_BASE } from '../../config';
 
 const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasConfig }) => {
@@ -27,9 +28,15 @@ const CreateModal = ({ currentTab, setIsCreating, handleSaveCreate, categoriasCo
           body: JSON.stringify(data)
         });
         if (res.ok) {
-          setIsCreating(false);
+          handleSaveCreate(e, true);
+        } else {
+          toast.error('Error al guardar la suscripción');
         }
-      } catch(e) { console.error(e); }
+      } catch (err) {
+        console.error(err);
+        toast.error('Error de conexión al guardar suscripción');
+      }
+      return;
     }
     
     // Si no es suscripción, mandamos todo al App.js normal.

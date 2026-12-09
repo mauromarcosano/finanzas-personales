@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, Calendar, FileText, Settings, Lock } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, Calendar, FileText, Settings, Lock, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import './index.css';
 
@@ -34,6 +34,8 @@ function App() {
   const [suscripciones, setSuscripciones] = useState([]);
   const [categoriasConfig, setCategoriasConfig] = useState([]);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const lastFetchRef = useRef(0);
 
   const fetchCuotas = async () => {
     try {
@@ -58,10 +60,10 @@ function App() {
     }
   };
 
-  const fetchGastos = async () => {
+  const fetchGastos = async (targetDate = currentDate) => {
     try {
-      const month = currentDate.getMonth() + 1;
-      const year = currentDate.getFullYear();
+      const month = targetDate.getMonth() + 1;
+      const year = targetDate.getFullYear();
       const res = await fetch(`${API_URL}?month=${month}&year=${year}`);
       if (res.ok) {
         const data = await res.json();
@@ -83,19 +85,43 @@ function App() {
     }
   };
 
+  const refreshAllData = async (manual = false, targetDate = currentDate) => {
+    if (manual) setIsRefreshing(true);
+    try {
+      await Promise.all([
+        fetchGastos(targetDate),
+        fetchCuotas(),
+        fetchSuscripciones()
+      ]);
+      lastFetchRef.current = Date.now();
+      if (manual) toast.success('Datos actualizados');
+    } finally {
+      if (manual) setIsRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     if (!isAuthenticated) return;
-    fetchGastos();
-    fetchCuotas();
-    fetchSuscripciones();
+    refreshAllData(false, currentDate);
     fetchCategoriasConfig();
-    
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchRef.current > 10000) {
+        refreshAllData(false, currentDate);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     const interval = setInterval(() => {
-      fetchGastos();
-      fetchCuotas();
-      fetchSuscripciones();
-    }, 4000);
-    return () => clearInterval(interval);
+      if (document.visibilityState === 'visible') {
+        refreshAllData(false, currentDate);
+      }
+    }, 60000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearInterval(interval);
+    };
   }, [currentDate, isAuthenticated]);
 
   const displayGastos = useMemo(() => {
@@ -162,8 +188,8 @@ function App() {
   const handleSaveCreate = async (e, isSuscripcion) => {
     e.preventDefault();
     if (isSuscripcion) {
-      fetchCuotas(); // Al volver refrescamos las tarjetas y suscripciones 
-      // pero en este caso las suscripciones las maneja TarjetasBandeja. Mejor solo cerrar.
+      await fetchSuscripciones();
+      toast.success('Suscripción guardada');
       setIsCreating(false);
       return;
     }
@@ -193,13 +219,18 @@ function App() {
         if (result.cuotas) {
            fetchCuotas();
            setCurrentTab('tarjetas');
+           toast.success('Compra en cuotas agregada');
         } else {
            setGastos(prev => [result, ...prev]);
+           toast.success('Gasto registrado');
         }
         setIsCreating(false);
+      } else {
+        toast.error('Error al guardar el gasto');
       }
     } catch (error) {
       console.error('Error creating:', error);
+      toast.error('Error de conexión al guardar');
     }
   };
 
@@ -226,9 +257,13 @@ function App() {
         const result = await res.json();
         setGastos(prev => prev.map(g => g.id === result.id ? result : g));
         setEditingGasto(null);
+        toast.success('Gasto actualizado');
+      } else {
+        toast.error('Error al actualizar el gasto');
       }
     } catch (error) {
       console.error('Error updating:', error);
+      toast.error('Error de conexión al actualizar');
     }
   };
 
@@ -247,14 +282,46 @@ function App() {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('¿Estás seguro de que querés borrar este gasto?')) return;
+    if (!window.confirm('¿Estás seguro de que querés borrar este gasto?')) return false;
     try {
       const res = await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setGastos(prev => prev.filter(g => g.id !== id));
+        toast.success('Gasto eliminado');
+        return true;
+      } else {
+        toast.error('Error al eliminar el gasto');
+        return false;
       }
     } catch (error) {
       console.error('Error deleting:', error);
+      toast.error('Error de conexión al eliminar');
+      return false;
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const month = currentDate.getMonth() + 1;
+      const year = currentDate.getFullYear();
+      const res = await fetch(`${API_URL}/export/csv?month=${month}&year=${year}`);
+      if (!res.ok) {
+        toast.error('Error al exportar CSV');
+        return;
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gastos_${String(month).padStart(2, '0')}_${year}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success('CSV descargado');
+    } catch (error) {
+      console.error('Error exporting CSV:', error);
+      toast.error('Error de conexión al exportar CSV');
     }
   };
 
@@ -337,6 +404,26 @@ function App() {
           >
             <Bell size={16} color="#8b5cf6" />
             <span>Recordatorio</span>
+          </button>
+
+          <button
+            className="icon-btn"
+            onClick={() => refreshAllData(true)}
+            title="Actualizar datos ahora"
+            disabled={isRefreshing}
+            style={{ 
+              background: 'rgba(30, 41, 59, 0.6)', 
+              border: '1px solid var(--border-color)', 
+              borderRadius: '0.75rem', 
+              padding: '0.5rem 0.75rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--text-main)',
+              cursor: isRefreshing ? 'wait' : 'pointer'
+            }}
+          >
+            <RefreshCw size={17} color="#94a3b8" className={isRefreshing ? 'spin' : ''} />
           </button>
 
           <button
@@ -499,6 +586,7 @@ function App() {
           setIsCreating={setIsCreating}
           setEditingGasto={setEditingGasto}
           handleDelete={handleDelete}
+          handleExportCsv={handleExportCsv}
         />
       )}
 
@@ -546,12 +634,14 @@ function App() {
         }}
       />
 
-      <ConfigModal
-        isOpen={isConfigModalOpen}
-        onClose={() => setIsConfigModalOpen(false)}
-        categorias={categoriasConfig}
-        setCategorias={setCategoriasConfig}
-      />
+      {isConfigModalOpen && (
+        <ConfigModal
+          isOpen={isConfigModalOpen}
+          onClose={() => setIsConfigModalOpen(false)}
+          categorias={categoriasConfig}
+          setCategorias={setCategoriasConfig}
+        />
+      )}
 
       {!isAuthenticated && (
         <AuthLockScreen onAuthenticated={() => setIsAuthenticated(true)} />

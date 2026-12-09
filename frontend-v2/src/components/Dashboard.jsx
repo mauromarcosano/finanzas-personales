@@ -1,5 +1,5 @@
 import React from 'react';
-import { Wallet, CreditCard, TrendingUp, PieChart, Filter, AlertCircle, Plus, Pencil, Trash2 } from 'lucide-react';
+import { Wallet, CreditCard, TrendingUp, PieChart, Filter, AlertCircle, Plus, Pencil, Trash2, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 const CountUp = ReactCountUp.default || ReactCountUp;
@@ -20,7 +20,8 @@ const Dashboard = ({
   filteredGastos,
   setIsCreating,
   setEditingGasto,
-  handleDelete
+  handleDelete,
+  handleExportCsv
 }) => {
   const [hoveredSlice, setHoveredSlice] = React.useState(null);
   return (
@@ -247,6 +248,14 @@ const Dashboard = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div className="card-title" style={{ marginBottom: 0 }}>Últimos Gastos Registrados</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            <button 
+              onClick={handleExportCsv}
+              className="secondary" 
+              title="Descargar gastos del mes en CSV (Excel)"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', padding: '0.5rem 0.85rem', fontSize: '0.75rem' }}
+            >
+              <Download size={14} /> Exportar CSV
+            </button>
             <button 
               onClick={() => setIsCreating(true)}
               className="primary" 

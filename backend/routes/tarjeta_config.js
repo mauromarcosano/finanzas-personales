@@ -22,8 +22,11 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const { fecha_cierre, fecha_vencimiento } = req.body;
-    await pool.query('UPDATE tarjeta_config SET fecha_cierre = $1, fecha_vencimiento = $2', [fecha_cierre, fecha_vencimiento]);
-    res.json({ success: true, message: 'Configuración actualizada' });
+    const upd = await pool.query('UPDATE tarjeta_config SET fecha_cierre = $1, fecha_vencimiento = $2', [fecha_cierre, fecha_vencimiento]);
+    if (upd.rowCount === 0) {
+      await pool.query('INSERT INTO tarjeta_config (fecha_cierre, fecha_vencimiento) VALUES ($1, $2)', [fecha_cierre, fecha_vencimiento]);
+    }
+    res.json({ success: true, message: 'Configuración actualizada', fecha_cierre, fecha_vencimiento });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error actualizando config de tarjeta' });

@@ -202,6 +202,7 @@ ensureDBReady().catch(() => {});
 
 // --- 🌐 API EXPRESS (BACKEND PARA TU WEB) ---
 const app = express();
+app.set('trust proxy', 1);
 app.use(cors()); // Fundamental para el dashboard Angular
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ limit: '25mb', extended: true }));
@@ -253,10 +254,12 @@ const safeSecretMatch = (provided, expected) => {
   return crypto.timingSafeEqual(bufA, bufB);
 };
 
+const PUBLIC_AUTH_PATHS = new Set(['/auth/status', '/auth/login', '/auth/setup']);
+
 // Middleware de autenticación global para /api/*
 app.use('/api', (req, res, next) => {
-  // Excluir rutas públicas: auth, webhook de Telegram y webhooks externos (tienen su propia validación)
-  if (req.path.startsWith('/auth') || req.path === '/telegram-webhook' || req.path.startsWith('/webhooks/')) {
+  // Excluir rutas públicas: auth inicial, webhook de Telegram y webhooks externos (tienen su propia validación)
+  if (PUBLIC_AUTH_PATHS.has(req.path) || req.path === '/telegram-webhook' || req.path.startsWith('/webhooks/')) {
     return next();
   }
 
@@ -791,10 +794,33 @@ const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceB
   );
 };
 
+const isTelegramUserAuthorized = async (chatId) => {
+  const numId = Number(chatId);
+  if (!numId || Number.isNaN(numId)) return false;
+
+  if (USUARIOS_AUTORIZADOS.length > 0) {
+    return USUARIOS_AUTORIZADOS.includes(numId);
+  }
+
+  try {
+    const res = await pool.query('SELECT chat_id FROM telegram_users WHERE chat_id IS NOT NULL AND chat_id != 0;');
+    if (res.rows.length === 0) return true; // Primer uso: permite registrar el primer usuario
+    return res.rows.some(r => Number(r.chat_id) === numId);
+  } catch (err) {
+    console.error('Error verificando autorización de Telegram:', err.message);
+    return false;
+  }
+};
+
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text || '';
   const voice = msg.voice;
+
+  if (!(await isTelegramUserAuthorized(chatId))) {
+    console.warn(`⛔ Acceso rechazado en Telegram para chat_id=${chatId}`);
+    return bot.sendMessage(chatId, '⛔ No estás autorizado para usar este bot.').catch(() => {});
+  }
 
   if (chatId) {
     try {
@@ -1337,6 +1363,11 @@ setUalaDependencies({
 bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
+
+  if (!(await isTelegramUserAuthorized(chatId))) {
+    console.warn(`⛔ Callback rechazado en Telegram para chat_id=${chatId}`);
+    return bot.answerCallbackQuery(query.id, { text: '⛔ No autorizado.' }).catch(() => {});
+  }
 
   try {
     if (data === 'rec_ok') {
