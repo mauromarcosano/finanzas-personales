@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Lock, KeyRound, ShieldCheck, Eye, EyeOff } from 'lucide-react';
+import { Lock, KeyRound, ShieldCheck, Eye, EyeOff, User } from 'lucide-react';
 import { API_BASE } from '../config';
 import { STORAGE_TOKEN_KEY } from '../apiInterceptor';
+
+const LAST_USER_KEY = 'billetera_last_username';
 
 export function getIsAuthenticated() {
   return !!localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -19,6 +21,8 @@ export function hasConfiguredPin() {
 const AuthLockScreen = ({ onAuthenticated }) => {
   const [pinExists, setPinExists] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [username, setUsername] = useState(() => localStorage.getItem(LAST_USER_KEY) || 'mauro');
+  const [displayName, setDisplayName] = useState('Mauro');
   const [pinInput, setPinInput] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -46,21 +50,23 @@ const AuthLockScreen = ({ onAuthenticated }) => {
     setSuccess(null);
 
     try {
+      const cleanUser = username.trim().toLowerCase();
       const res = await fetch(`${API_BASE}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinInput })
+        body: JSON.stringify({ username: cleanUser, pin: pinInput })
       });
       const data = await res.json();
 
       if (res.ok && data.token) {
         localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
+        if (cleanUser) localStorage.setItem(LAST_USER_KEY, cleanUser);
         setSuccess('Acceso concedido.');
         setTimeout(() => {
-          onAuthenticated();
-        }, 350);
+          onAuthenticated(data.user || null);
+        }, 250);
       } else {
-        setError(data.error || 'PIN incorrecto. Intentá de nuevo.');
+        setError(data.error || 'Usuario o PIN incorrecto.');
         setPinInput('');
       }
     } catch (err) {
@@ -82,21 +88,27 @@ const AuthLockScreen = ({ onAuthenticated }) => {
     }
 
     try {
+      const cleanUser = username.trim().toLowerCase() || 'mauro';
       const res = await fetch(`${API_BASE}/api/auth/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinInput })
+        body: JSON.stringify({
+          username: cleanUser,
+          display_name: displayName.trim() || cleanUser,
+          pin: pinInput
+        })
       });
       const data = await res.json();
 
       if (res.ok && data.token) {
         localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
-        setSuccess('PIN configurado.');
+        localStorage.setItem(LAST_USER_KEY, cleanUser);
+        setSuccess('Cuenta configurada.');
         setTimeout(() => {
-          onAuthenticated();
-        }, 400);
+          onAuthenticated(data.user || null);
+        }, 300);
       } else {
-        setError(data.error || 'Error al configurar el PIN.');
+        setError(data.error || 'Error al configurar la cuenta.');
       }
     } catch (err) {
       setError('Error de red. Intentá nuevamente.');
@@ -110,7 +122,7 @@ const AuthLockScreen = ({ onAuthenticated }) => {
       position: 'fixed',
       inset: 0,
       zIndex: 99999,
-      background: '#09090B',
+      background: 'var(--bg-dark)',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
@@ -119,9 +131,9 @@ const AuthLockScreen = ({ onAuthenticated }) => {
       <div style={{
         maxWidth: '390px',
         width: '100%',
-        background: '#111113',
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-color)',
         borderRadius: '12px',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
         padding: '2rem',
         textAlign: 'center'
       }}>
@@ -129,27 +141,50 @@ const AuthLockScreen = ({ onAuthenticated }) => {
           width: '48px',
           height: '48px',
           borderRadius: '10px',
-          background: '#18181B',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
+          background: 'var(--bg-elevated)',
+          border: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           margin: '0 auto 1.25rem auto'
         }}>
-          <Lock size={20} color="#FAFAFA" />
+          <Lock size={20} color="var(--text-main)" />
         </div>
 
-        <h2 style={{ fontSize: '1.15rem', fontWeight: 600, margin: '0 0 0.35rem 0', color: '#FAFAFA' }}>
-          {pinExists ? 'Acceso Protegido' : 'Crear PIN de Seguridad'}
+        <h2 style={{ fontSize: '1.15rem', fontWeight: 600, margin: '0 0 0.35rem 0', color: 'var(--text-main)' }}>
+          {pinExists ? 'Acceso Protegido' : 'Crear Cuenta Administrador'}
         </h2>
-        <p style={{ fontSize: '0.82rem', color: '#71717A', margin: '0 0 1.4rem 0', lineHeight: 1.45 }}>
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '0 0 1.4rem 0', lineHeight: 1.45 }}>
           {pinExists
-            ? 'Ingresá tu PIN para acceder a Mi Billetera Virtual.'
-            : 'Configurá una clave de acceso rápido para proteger tu información.'}
+            ? 'Ingresá tu usuario y PIN para acceder a Mi Billetera Virtual.'
+            : 'Configurá tu usuario administrador y clave inicial.'}
         </p>
 
         {pinExists ? (
-          <form onSubmit={handleUnlock} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <form onSubmit={handleUnlock} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            <div style={{ position: 'relative' }}>
+              <User size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+              <input
+                type="text"
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                placeholder="Usuario (ej: mauro)"
+                autoCapitalize="none"
+                autoCorrect="off"
+                required
+                style={{
+                  width: '100%',
+                  padding: '0.68rem 0.9rem 0.68rem 2.3rem',
+                  borderRadius: '8px',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.9rem',
+                  outline: 'none'
+                }}
+              />
+            </div>
+
             <div style={{ position: 'relative' }}>
               <input
                 type={showPin ? 'text' : 'password'}
@@ -161,76 +196,128 @@ const AuthLockScreen = ({ onAuthenticated }) => {
                   width: '100%',
                   padding: '0.7rem 2.5rem 0.7rem 0.9rem',
                   borderRadius: '8px',
-                  background: '#18181B',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  color: '#FAFAFA',
-                  fontSize: '1rem',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-main)',
+                  fontSize: '1.05rem',
+                  letterSpacing: '0.18em',
                   textAlign: 'center',
-                  letterSpacing: showPin ? 'normal' : '0.22em',
-                  outline: 'none',
-                  boxSizing: 'border-box'
+                  outline: 'none'
                 }}
               />
               <button
                 type="button"
                 onClick={() => setShowPin(!showPin)}
-                style={{ position: 'absolute', right: '0.65rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#71717A', cursor: 'pointer', display: 'flex' }}
+                style={{
+                  position: 'absolute',
+                  right: '0.65rem',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer'
+                }}
               >
-                {showPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                {showPin ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
             </div>
 
-            {error && <div style={{ padding: '0.55rem 0.75rem', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.25)', color: '#F87171', fontSize: '0.8rem' }}>{error}</div>}
-            {success && <div style={{ padding: '0.55rem 0.75rem', borderRadius: '8px', background: 'rgba(34, 197, 94, 0.12)', border: '1px solid rgba(34, 197, 94, 0.25)', color: '#4ADE80', fontSize: '0.8rem' }}>{success}</div>}
+            {error && <div style={{ fontSize: '0.8rem', color: 'var(--danger)' }}>{error}</div>}
+            {success && <div style={{ fontSize: '0.8rem', color: 'var(--success)' }}>{success}</div>}
 
-            <button type="submit" className="primary" style={{ height: '40px', width: '100%' }}>
-              <KeyRound size={15} /> Desbloquear
+            <button
+              type="submit"
+              className="primary"
+              style={{ width: '100%', height: '38px', marginTop: '0.15rem' }}
+            >
+              <KeyRound size={16} /> Desbloquear
             </button>
           </form>
         ) : (
-          <form onSubmit={handleSetupPin} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <form onSubmit={handleSetupPin} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
             <input
-              type={showPin ? 'text' : 'password'}
+              type="text"
+              value={displayName}
+              onChange={e => setDisplayName(e.target.value)}
+              placeholder="Tu nombre (ej: Mauro)"
+              required
+              style={{
+                width: '100%',
+                padding: '0.65rem 0.9rem',
+                borderRadius: '8px',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-main)',
+                fontSize: '0.88rem',
+                outline: 'none'
+              }}
+            />
+            <input
+              type="text"
+              value={username}
+              onChange={e => setUsername(e.target.value)}
+              placeholder="Usuario (ej: mauro)"
+              autoCapitalize="none"
+              required
+              style={{
+                width: '100%',
+                padding: '0.65rem 0.9rem',
+                borderRadius: '8px',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-main)',
+                fontSize: '0.88rem',
+                outline: 'none'
+              }}
+            />
+            <input
+              type="password"
               value={pinInput}
               onChange={e => setPinInput(e.target.value)}
-              placeholder="Creá tu PIN (min. 4 caract.)"
+              placeholder="Nuevo PIN (mínimo 4 caracteres)"
               autoFocus
               style={{
                 width: '100%',
                 padding: '0.7rem 0.9rem',
                 borderRadius: '8px',
-                background: '#18181B',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                color: '#FAFAFA',
-                fontSize: '0.9rem',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-main)',
+                fontSize: '0.95rem',
                 textAlign: 'center',
-                outline: 'none',
-                boxSizing: 'border-box'
+                letterSpacing: '0.12em',
+                outline: 'none'
               }}
             />
             <input
-              type={showPin ? 'text' : 'password'}
+              type="password"
               value={confirmPin}
               onChange={e => setConfirmPin(e.target.value)}
-              placeholder="Repetí tu PIN"
+              placeholder="Repetí el PIN"
               style={{
                 width: '100%',
                 padding: '0.7rem 0.9rem',
                 borderRadius: '8px',
-                background: '#18181B',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                color: '#FAFAFA',
-                fontSize: '0.9rem',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-main)',
+                fontSize: '0.95rem',
                 textAlign: 'center',
-                outline: 'none',
-                boxSizing: 'border-box'
+                letterSpacing: '0.12em',
+                outline: 'none'
               }}
             />
-            {error && <div style={{ padding: '0.55rem 0.75rem', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.25)', color: '#F87171', fontSize: '0.8rem' }}>{error}</div>}
-            {success && <div style={{ padding: '0.55rem 0.75rem', borderRadius: '8px', background: 'rgba(34, 197, 94, 0.12)', border: '1px solid rgba(34, 197, 94, 0.25)', color: '#4ADE80', fontSize: '0.8rem' }}>{success}</div>}
 
-            <button type="submit" className="primary" style={{ height: '40px', width: '100%', marginTop: '0.25rem' }}>
-              <ShieldCheck size={15} /> Guardar PIN y Acceder
+            {error && <div style={{ fontSize: '0.8rem', color: 'var(--danger)' }}>{error}</div>}
+            {success && <div style={{ fontSize: '0.8rem', color: 'var(--success)' }}>{success}</div>}
+
+            <button
+              type="submit"
+              className="primary"
+              style={{ width: '100%', height: '38px' }}
+            >
+              <ShieldCheck size={16} /> Guardar y Entrar
             </button>
           </form>
         )}

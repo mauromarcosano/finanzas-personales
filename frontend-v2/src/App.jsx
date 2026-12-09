@@ -20,6 +20,7 @@ const API_URL = `${API_BASE}/api/gastos`;
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(() => getIsAuthenticated());
+  const [currentUser, setCurrentUser] = useState(null);
   const [gastos, setGastos] = useState([]);
   const [editingGasto, setEditingGasto] = useState(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -102,6 +103,25 @@ function App() {
     }
   };
 
+  const fetchCurrentUser = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/me`);
+      if (res.ok) {
+        const user = await res.json();
+        setCurrentUser(user);
+      }
+    } catch (error) {
+      console.error('Error fetching user profile:', error);
+    }
+  };
+
+  const activeTheme = currentUser?.theme || localStorage.getItem('billetera_theme') || 'zinc-dark';
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', activeTheme);
+    localStorage.setItem('billetera_theme', activeTheme);
+  }, [activeTheme]);
+
   const fetchGastos = async (targetDate = currentDate) => {
     try {
       const month = targetDate.getMonth() + 1;
@@ -147,6 +167,7 @@ function App() {
 
   useEffect(() => {
     if (!isAuthenticated) return;
+    fetchCurrentUser();
     refreshAllData(false, currentDate);
     fetchCategoriasConfig();
 
@@ -204,7 +225,9 @@ function App() {
 
     const chartTotal = total || 1;
     let currentOffset = 0;
-    const colors = ['#5E6AD2', '#3B82F6', '#14B8A6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
+    const colors = activeTheme === 'rose-pastel'
+      ? ['#DB5A8E', '#C084FC', '#F48B94', '#F59E9B', '#A78BFA', '#67B8A8', '#7DA7E8', '#E9A8C9', '#D88FA8', '#B8A0B0']
+      : ['#5E6AD2', '#3B82F6', '#14B8A6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
     
     const sortedCategories = Object.entries(categoryTotals)
       .sort((a, b) => b[1] - a[1])
@@ -229,7 +252,7 @@ function App() {
       uniqueSubCategories: Array.from(subCats).sort(),
       categoryTotalsMap: categoryTotals
     };
-  }, [displayGastos, categoryFilter]);
+  }, [displayGastos, categoryFilter, activeTheme]);
 
   const handleSaveCreate = async (e, isSuscripcion) => {
     e.preventDefault();
@@ -435,6 +458,11 @@ function App() {
             <Wallet size={16} />
           </div>
           <h1>Mi Billetera Virtual</h1>
+          {currentUser && (
+            <span className="user-header-pill" title={`Sesión de @${currentUser.username}`}>
+              {currentUser.display_name || currentUser.username}
+            </span>
+          )}
         </div>
 
         <div className="segmented-control" role="tablist" aria-label="Vista principal">
@@ -655,6 +683,8 @@ function App() {
           onClose={() => setIsConfigModalOpen(false)}
           categorias={categoriasConfig}
           setCategorias={setCategoriasConfig}
+          currentUser={currentUser}
+          setCurrentUser={setCurrentUser}
         />
       )}
 
@@ -670,7 +700,12 @@ function App() {
       )}
 
       {!isAuthenticated && (
-        <AuthLockScreen onAuthenticated={() => setIsAuthenticated(true)} />
+        <AuthLockScreen
+          onAuthenticated={(loggedUser) => {
+            if (loggedUser) setCurrentUser(loggedUser);
+            setIsAuthenticated(true);
+          }}
+        />
       )}
     </div>
   );

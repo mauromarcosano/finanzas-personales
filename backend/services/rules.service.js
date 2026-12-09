@@ -53,15 +53,16 @@ const extractRulePattern = (desc) => {
 };
 
 /**
- * Finds the most specific (longest pattern) matching rule against rawText or descripcion.
+ * Finds the most specific (longest pattern) matching rule for a given userId.
  * Returns null if no rule matches or on DB error.
  */
-const findMatchingRule = async (pool, rawText, descripcion) => {
+const findMatchingRule = async (pool, rawText, descripcion, userId = 1) => {
   if (!pool || typeof pool.query !== 'function') return null;
 
   try {
     const res = await pool.query(
-      'SELECT id, patron, descripcion_override, categoria, subcategoria FROM reglas_categorizacion;'
+      'SELECT id, patron, descripcion_override, categoria, subcategoria FROM reglas_categorizacion WHERE user_id = $1;',
+      [userId]
     );
     const rows = res?.rows || [];
     if (rows.length === 0) return null;
@@ -111,28 +112,32 @@ const saveRuleSuggestion = async (pool, { gastoId, patron, descripcion, categori
 };
 
 /**
- * Promotes a pending rule suggestion into reglas_categorizacion and deletes the suggestion.
+ * Promotes a pending rule suggestion into reglas_categorizacion scoped to userId and deletes the suggestion.
  */
-const promoteSuggestionToRule = async (pool, gastoId) => {
+const promoteSuggestionToRule = async (pool, gastoId, userId = 1) => {
   const sugRes = await pool.query(
-    'SELECT gasto_id, patron, descripcion, categoria, subcategoria FROM reglas_sugerencias WHERE gasto_id = $1;',
-    [gastoId]
+    `SELECT s.gasto_id, s.patron, s.descripcion, s.categoria, s.subcategoria, COALESCE(g.user_id, $2) AS owner_user_id
+     FROM reglas_sugerencias s
+     LEFT JOIN gastos g ON s.gasto_id = g.id
+     WHERE s.gasto_id = $1;`,
+    [gastoId, userId]
   );
   if (!sugRes.rows || sugRes.rows.length === 0) {
     return null;
   }
 
   const sug = sugRes.rows[0];
+  const ownerId = sug.owner_user_id || userId;
   const upsertRes = await pool.query(
-    `INSERT INTO reglas_categorizacion (patron, descripcion_override, categoria, subcategoria, created_at)
-     VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
-     ON CONFLICT (patron) DO UPDATE
+    `INSERT INTO reglas_categorizacion (user_id, patron, descripcion_override, categoria, subcategoria, created_at)
+     VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+     ON CONFLICT (user_id, patron) DO UPDATE
      SET descripcion_override = EXCLUDED.descripcion_override,
          categoria = EXCLUDED.categoria,
          subcategoria = EXCLUDED.subcategoria,
          created_at = CURRENT_TIMESTAMP
      RETURNING *;`,
-    [sug.patron, sug.descripcion ?? null, sug.categoria, sug.subcategoria || 'Otros']
+    [ownerId, sug.patron, sug.descripcion ?? null, sug.categoria, sug.subcategoria || 'Otros']
   );
 
   await pool.query('DELETE FROM reglas_sugerencias WHERE gasto_id = $1;', [gastoId]);

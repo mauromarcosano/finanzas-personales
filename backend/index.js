@@ -5,6 +5,7 @@ const { Pool } = require('pg');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const express = require('express'); 
 const cors = require('cors');       
+const bcrypt = require('bcryptjs');
 const { appendGastoToSheets } = require('./googleSheets');
 const {
   escapeHtml,
@@ -12,6 +13,11 @@ const {
   saveRuleSuggestion,
   promoteSuggestionToRule
 } = require('./services/rules.service');
+const {
+  DEFAULT_CATEGORIES,
+  generateWebhookToken,
+  getUserByChatId
+} = require('./services/users.service');
 
 // Configuración de variables de entorno
 const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -156,19 +162,75 @@ const initDB = async () => {
     `);
 
 
-    await pool.query('CREATE TABLE IF NOT EXISTS categorias_config (id INT PRIMARY KEY DEFAULT 1, config JSONB NOT NULL);');
-    const defaultCats = [
-      { id: 'Supermercado_y_Alimentacion', label: 'Supermercado y Alimentación', subcategorias: [ { id: 'Compra_Fuerte_Mes', label: 'Compra Fuerte Mes' }, { id: 'Carniceria_Verduleria', label: 'Carnicería/Verdulería' }, { id: 'Panaderia', label: 'Panadería' } ] },
-      { id: 'Kiosco_y_Despensa', label: 'Kiosco y Despensa', subcategorias: [ { id: 'Antojos_y_Snacks', label: 'Antojos y Snacks' }, { id: 'Compras_de_Emergencia', label: 'Compras de Emergencia (Despensa)' } ] },
-      { id: 'Vivienda_y_Servicios', label: 'Vivienda y Servicios', subcategorias: [ { id: 'Luz_Agua_Gas', label: 'Luz/Agua/Gas' }, { id: 'Internet_y_Suscripciones', label: 'Internet y Suscripciones (Hogar)' }, { id: 'Arreglos_Casa', label: 'Arreglos Casa' }, { id: 'Equipamiento_Hogar', label: 'Equipamiento y Bazar' } ] },
-      { id: 'Transporte', label: 'Transporte', subcategorias: [ { id: 'Nafta', label: 'Nafta' }, { id: 'Repuestos_y_Peajes', label: 'Repuestos y Peajes' }, { id: 'Uber_y_Publico', label: 'Uber / Transporte Público' } ] },
-      { id: 'Ocio_y_Relaciones', label: 'Ocio y Relaciones', subcategorias: [ { id: 'Salidas_Pareja', label: 'Salidas Pareja' }, { id: 'Juntadas_Amigos', label: 'Juntadas Amigos' }, { id: 'Salidas_Varias', label: 'Salidas Varias / Boliche' }, { id: 'Regalos', label: 'Regalos' }, { id: 'Delivery_y_Comida_Hecha', label: 'Delivery / Comida Hecha' } ] },
-      { id: 'Desarrollo_y_Trabajo', label: 'Desarrollo y Trabajo', subcategorias: [ { id: 'Herramientas_Trabajo', label: 'Herramientas de Trabajo' }, { id: 'Gimnasio', label: 'Gimnasio' }, { id: 'Salud_y_Farmacia', label: 'Salud y Farmacia' }, { id: 'Ropa', label: 'Ropa' }, { id: 'Otros', label: 'Otros' } ] },
-      { id: 'Ahorro_e_Inversiones', label: 'Ahorro e Inversiones', subcategorias: [ { id: 'Compra_Dolares', label: 'Compra Dólares' }, { id: 'Cripto_Inversiones', label: 'Cripto / Inversiones' }, { id: 'Ahorro_Fijo', label: 'Ahorro Fijo' } ] },
-      { id: 'Mascotas', label: 'Mascotas', subcategorias: [ { id: 'Alimento_Piedras', label: 'Alimento y Piedras' }, { id: 'Veterinario_Salud', label: 'Veterinario y Salud' }, { id: 'Accesorios_Juguetes', label: 'Accesorios / Juguetes' } ] },
-      { id: 'Otros', label: 'Otros', subcategorias: [] }
-    ];
-    await pool.query('INSERT INTO categorias_config (id, config) VALUES (1, $1) ON CONFLICT (id) DO NOTHING;', [JSON.stringify(defaultCats)]);
+    await pool.query('CREATE TABLE IF NOT EXISTS categorias_config (id INT DEFAULT 1, config JSONB NOT NULL);');
+    const defaultCats = DEFAULT_CATEGORIES;
+    const catCountPre = await pool.query('SELECT COUNT(*)::int AS total FROM categorias_config;');
+    if ((catCountPre.rows[0]?.total || 0) === 0) {
+      await pool.query('INSERT INTO categorias_config (id, config) VALUES (1, $1);', [JSON.stringify(defaultCats)]);
+    }
+
+    // --- TABLAS MULTI-USUARIO ---
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(60) UNIQUE NOT NULL,
+        display_name VARCHAR(100) NOT NULL,
+        pin_hash TEXT NOT NULL,
+        role VARCHAR(20) NOT NULL DEFAULT 'user',
+        theme VARCHAR(30) NOT NULL DEFAULT 'zinc-dark',
+        telegram_chat_id BIGINT UNIQUE,
+        webhook_token VARCHAR(128) UNIQUE NOT NULL,
+        google_sheet_id TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS telegram_link_codes (
+        code VARCHAR(16) PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at TIMESTAMP NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // Bootstrap automático del usuario administrador #1 conservando PIN, Telegram y Webhook actuales
+    let adminUserId = 1;
+    const usersCountRes = await pool.query('SELECT id FROM users ORDER BY id ASC LIMIT 1;');
+    if (usersCountRes.rows.length === 0) {
+      let existingPinHash = null;
+      try {
+        const authRes = await pool.query('SELECT pin_hash FROM auth_config WHERE id = 1;');
+        existingPinHash = authRes.rows[0]?.pin_hash || null;
+      } catch (e) {}
+      if (!existingPinHash) {
+        const salt = await bcrypt.genSalt(10);
+        existingPinHash = await bcrypt.hash('1234', salt);
+      }
+
+      let existingChatId = USUARIOS_AUTORIZADOS[0] || null;
+      if (!existingChatId) {
+        try {
+          const tgRes = await pool.query('SELECT chat_id FROM telegram_users WHERE chat_id IS NOT NULL AND chat_id != 0 ORDER BY last_active DESC LIMIT 1;');
+          if (tgRes.rows.length > 0) existingChatId = tgRes.rows[0].chat_id;
+        } catch (e) {}
+      }
+
+      const initialWebhookToken = (process.env.UALA_WEBHOOK_SECRET && process.env.UALA_WEBHOOK_SECRET.trim())
+        ? process.env.UALA_WEBHOOK_SECRET.trim()
+        : generateWebhookToken();
+
+      const adminInsert = await pool.query(
+        `INSERT INTO users (username, display_name, pin_hash, role, theme, telegram_chat_id, webhook_token, google_sheet_id)
+         VALUES ('mauro', 'Mauro', $1, 'admin', 'zinc-dark', $2, $3, $4)
+         RETURNING id;`,
+        [existingPinHash, existingChatId, initialWebhookToken, process.env.GOOGLE_SHEETS_SPREADSHEET_ID || null]
+      );
+      adminUserId = adminInsert.rows[0].id;
+      console.log(`👤 Usuario administrador inicial creado (id=${adminUserId}, username=mauro).`);
+    } else {
+      adminUserId = usersCountRes.rows[0].id;
+    }
 
     // Limpiamos las tablas fallidas anteriores e impulsamos migraciones de esquema
     try {
@@ -203,7 +265,8 @@ const initDB = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS webhook_events (
         id SERIAL PRIMARY KEY,
-        event_hash VARCHAR(128) UNIQUE NOT NULL,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        event_hash VARCHAR(128) NOT NULL,
         source VARCHAR(50) NOT NULL,
         raw_text TEXT,
         gasto_id INTEGER REFERENCES gastos(id) ON DELETE SET NULL,
@@ -224,7 +287,8 @@ const initDB = async () => {
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS presupuestos (
-        categoria VARCHAR(100) PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        categoria VARCHAR(100) NOT NULL,
         monto_limite DECIMAL(12, 2) NOT NULL,
         alerta_80_mes VARCHAR(7),
         alerta_100_mes VARCHAR(7),
@@ -235,7 +299,8 @@ const initDB = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS reglas_categorizacion (
         id SERIAL PRIMARY KEY,
-        patron VARCHAR(150) UNIQUE NOT NULL,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        patron VARCHAR(150) NOT NULL,
         descripcion_override TEXT,
         categoria VARCHAR(100) NOT NULL,
         subcategoria VARCHAR(100) DEFAULT 'Otros',
@@ -254,8 +319,42 @@ const initDB = async () => {
       );
     `);
 
+    // Migración idempotente de user_id e índices en todas las tablas existentes
+    for (const tbl of ['gastos', 'tarjetas', 'compras_tarjeta', 'suscripciones', 'reglas_categorizacion', 'webhook_events']) {
+      await pool.query(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;`);
+      await pool.query(`UPDATE ${tbl} SET user_id = $1 WHERE user_id IS NULL;`, [adminUserId]);
+    }
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_gastos_user_fecha ON gastos(user_id, fecha DESC);');
+
+    // Ajustar constraints únicos por usuario en reglas_categorizacion y webhook_events
+    await pool.query('ALTER TABLE reglas_categorizacion DROP CONSTRAINT IF EXISTS reglas_categorizacion_patron_key;');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_reglas_user_patron ON reglas_categorizacion(user_id, patron);');
+    await pool.query('ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_hash_key;');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_user_hash ON webhook_events(user_id, event_hash);');
+
+    // Migrar singletons categorias_config, recordatorio_config y presupuestos a clave por usuario
+    await pool.query('ALTER TABLE categorias_config ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
+    await pool.query('UPDATE categorias_config SET user_id = $1 WHERE user_id IS NULL;', [adminUserId]);
+    await pool.query('ALTER TABLE categorias_config DROP CONSTRAINT IF EXISTS categorias_config_pkey;');
+    await pool.query('ALTER TABLE categorias_config ALTER COLUMN id DROP NOT NULL;').catch(() => {});
+    await pool.query('ALTER TABLE categorias_config ALTER COLUMN id DROP DEFAULT;').catch(() => {});
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_categorias_config_user_id ON categorias_config(user_id);');
+
+    await pool.query('ALTER TABLE recordatorio_config ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
+    await pool.query('UPDATE recordatorio_config SET user_id = $1 WHERE user_id IS NULL;', [adminUserId]);
+    await pool.query('ALTER TABLE recordatorio_config DROP CONSTRAINT IF EXISTS recordatorio_config_pkey;');
+    await pool.query('ALTER TABLE recordatorio_config ALTER COLUMN id DROP NOT NULL;').catch(() => {});
+    await pool.query('ALTER TABLE recordatorio_config ALTER COLUMN id DROP DEFAULT;').catch(() => {});
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_recordatorio_config_user_id ON recordatorio_config(user_id);');
+
+    await pool.query('ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
+    await pool.query('UPDATE presupuestos SET user_id = $1 WHERE user_id IS NULL;', [adminUserId]);
+    await pool.query('ALTER TABLE presupuestos DROP CONSTRAINT IF EXISTS presupuestos_pkey;');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_presupuestos_user_cat ON presupuestos(user_id, categoria);');
+
     dbReady = true;
-    console.log('✅ Base de datos inicializada: tablas listas (incluye reglas de categorización).');
+    await refreshRemindersCache().catch(() => {});
+    console.log('✅ Base de datos inicializada: esquema multi-usuario listo.');
   } catch (error) {
     dbReady = false;
     console.error('❌ Error al inicializar la base de datos:', error);
@@ -294,17 +393,48 @@ const suscripcionesRouter = require('./routes/suscripciones');
 const aiRouter = require('./routes/ai');
 const categoriasRouter = require('./routes/categorias');
 const tarjetasRouter = require('./routes/tarjetas');
-const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder } = require('./routes/recordatorio');
-const { router: authRouter, JWT_SECRET } = require('./routes/auth');
+const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder, setOnReminderConfigChanged } = require('./routes/recordatorio');
+const { router: authRouter, JWT_SECRET, setOnUsersChanged } = require('./routes/auth');
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
 const jwt = require('jsonwebtoken');
 
+let remindersCache = [];
+const refreshRemindersCache = async () => {
+  try {
+    const res = await pool.query(`
+      SELECT u.id AS user_id,
+             u.telegram_chat_id AS chat_id,
+             u.google_sheet_id,
+             COALESCE(r.hora, '21:30') AS hora,
+             COALESCE(r.activo, true) AS activo
+      FROM users u
+      LEFT JOIN recordatorio_config r ON r.user_id = u.id
+      WHERE u.telegram_chat_id IS NOT NULL AND u.telegram_chat_id != 0;
+    `);
+    remindersCache = res.rows;
+  } catch (err) {
+    console.warn('Error refrescando caché de recordatorios:', err.message);
+  }
+};
+setOnUsersChanged(refreshRemindersCache);
+setOnReminderConfigChanged(refreshRemindersCache);
+
 app.get('/', (req, res) => {
-  res.json({ status: 'ok', message: 'API Finanzas Personales activa 🚀' });
+  res.json({ status: 'ok', message: 'API Mi Billetera Virtual activa 🚀' });
 });
 
 app.get('/health', async (req, res) => {
+  const checkDb = req.query.db === '1' || req.query.db === 'true';
+  if (!checkDb) {
+    return res.status(200).json({
+      status: 'ok',
+      db: dbReady ? 'ready' : 'idle',
+      uptime: Math.round(process.uptime()),
+      timestamp: new Date().toISOString()
+    });
+  }
+
   try {
     await pool.query('SELECT 1');
     if (!dbReady) {
@@ -360,7 +490,12 @@ app.use('/api', (req, res, next) => {
   const token = authHeader.split(' ')[1];
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (!decoded || !decoded.userId) {
+      return res.status(401).json({ error: 'Sesión desactualizada. Iniciá sesión nuevamente.' });
+    }
     req.user = decoded;
+    req.userId = decoded.userId;
+    req.userRole = decoded.role || 'user';
     next();
   } catch (err) {
     return res.status(401).json({ error: 'Token inválido o expirado.' });
@@ -415,16 +550,19 @@ const getCategoryEmoji = (categoriaId) => {
   return '🏷️';
 };
 
-// Función para obtener el modelo de Gemini con las categorías actualizadas
-const getGeminiModel = async (modelName = 'gemini-flash-lite-latest') => {
+// Función para obtener el modelo de Gemini con las categorías actualizadas del usuario
+const getGeminiModel = async (modelName = 'gemini-flash-lite-latest', userId = 1) => {
   let configCats = [];
   try {
-    const res = await pool.query('SELECT config FROM categorias_config WHERE id = 1');
+    const res = await pool.query('SELECT config FROM categorias_config WHERE user_id = $1 LIMIT 1;', [userId]);
     if (res.rows.length > 0) {
       configCats = res.rows[0].config;
+    } else {
+      configCats = DEFAULT_CATEGORIES;
     }
   } catch (e) {
     console.error('Error fetching categories for Gemini:', e);
+    configCats = DEFAULT_CATEGORIES;
   }
 
   const categoriesContext = configCats.map(c => {
@@ -704,16 +842,16 @@ if (RENDER_URL) {
 }
 
 // Helper para generar y enviar el archivo CSV de gastos mensuales por Telegram
-const enviarCSVGastosPorTelegram = async (chatId, mes, anio) => {
+const enviarCSVGastosPorTelegram = async (userId, chatId, mes, anio) => {
   const query = `
     SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
     FROM gastos
-    WHERE chat_id = $1
+    WHERE user_id = $1
     AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
     AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3
     ORDER BY fecha ASC;
   `;
-  const result = await pool.query(query, [chatId, mes, anio]);
+  const result = await pool.query(query, [userId, mes, anio]);
 
   const fechaRef = new Date(anio, mes - 1, 1);
   const nombreMes = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(fechaRef);
@@ -771,7 +909,7 @@ const downloadTelegramFileBase64 = async (fileId) => {
 const downloadTelegramVoiceBase64 = downloadTelegramFileBase64;
 
 // Categoriza y limpia la descripción cuando el usuario aclara de qué fue un gasto o transferencia
-const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null) => {
+const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null, userId = 1) => {
   const prompt = `El usuario está aclarando o editando un gasto ya registrado en su base de datos.
 Gasto actual: "${gastoActual.descripcion}" por $${parseFloat(gastoActual.monto || 0)}.
 Aclaración del usuario: ${textoUsuario ? `"${textoUsuario}"` : '(ver audio adjunto)'}.
@@ -787,7 +925,7 @@ Formato exacto:
 
   for (const modelName of MODEL_CANDIDATES) {
     try {
-      const model = await getGeminiModel(modelName);
+      const model = await getGeminiModel(modelName, userId);
       const input = voiceBase64
         ? [{ inlineData: { mimeType: 'audio/ogg', data: voiceBase64 } }, { text: prompt }]
         : prompt;
@@ -842,8 +980,8 @@ const actualizarTarjetaOriginalTelegram = async (chatId, sourceMessageId, gastoA
   }).catch(() => {});
 };
 
-const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceBase64, sourceMessageId) => {
-  const existingRes = await pool.query('SELECT * FROM gastos WHERE id = $1 AND chat_id = $2;', [gastoId, chatId]);
+const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario, voiceBase64, sourceMessageId) => {
+  const existingRes = await pool.query('SELECT * FROM gastos WHERE id = $1 AND user_id = $2;', [gastoId, userId]);
   if (existingRes.rows.length === 0) {
     await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
     return bot.sendMessage(chatId, '⚠️ Ese gasto ya no existe o fue eliminado.');
@@ -852,14 +990,14 @@ const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceB
   const gastoActual = existingRes.rows[0];
   bot.sendChatAction(chatId, 'typing');
 
-  const categorizado = await categorizarDetalleConIA(textoUsuario, gastoActual, voiceBase64);
+  const categorizado = await categorizarDetalleConIA(textoUsuario, gastoActual, voiceBase64, userId);
   if (!categorizado) {
     return bot.sendMessage(chatId, '🤔 No pude entender el detalle. Escribime en texto de qué fue el gasto (ej: <code>Asado con amigos</code>).', { parse_mode: 'HTML' });
   }
 
   const updateRes = await pool.query(
-    `UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3 WHERE id = $4 AND chat_id = $5 RETURNING *;`,
-    [categorizado.descripcion, categorizado.categoria, categorizado.subcategoria, gastoId, chatId]
+    `UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3 WHERE id = $4 AND user_id = $5 RETURNING *;`,
+    [categorizado.descripcion, categorizado.categoria, categorizado.subcategoria, gastoId, userId]
   );
   const gastoActualizado = updateRes.rows[0];
 
@@ -898,21 +1036,32 @@ const aplicarEdicionGastoTelegram = async (chatId, gastoId, textoUsuario, voiceB
   );
 };
 
-const isTelegramUserAuthorized = async (chatId) => {
+const resolveTelegramUser = async (chatId) => {
   const numId = Number(chatId);
-  if (!numId || Number.isNaN(numId)) return false;
-
-  if (USUARIOS_AUTORIZADOS.length > 0) {
-    return USUARIOS_AUTORIZADOS.includes(numId);
-  }
+  if (!numId || Number.isNaN(numId)) return null;
 
   try {
-    const res = await pool.query('SELECT chat_id FROM telegram_users WHERE chat_id IS NOT NULL AND chat_id != 0;');
-    if (res.rows.length === 0) return true; // Primer uso: permite registrar el primer usuario
-    return res.rows.some(r => Number(r.chat_id) === numId);
+    await ensureDBReady();
+    const user = await getUserByChatId(pool, numId);
+    if (user) return user;
+
+    // Fallback inicial: si el chatId coincide con TELEGRAM_ALLOWED_USERS y el admin #1 aún no tiene Telegram vinculado, lo vincula automáticamente
+    if (USUARIOS_AUTORIZADOS.includes(numId)) {
+      const adminRes = await pool.query('SELECT id, telegram_chat_id FROM users ORDER BY id ASC LIMIT 1;');
+      if (adminRes.rows.length > 0 && !adminRes.rows[0].telegram_chat_id) {
+        const upd = await pool.query(
+          `UPDATE users SET telegram_chat_id = $1 WHERE id = $2
+           RETURNING id, username, display_name, role, theme, telegram_chat_id, webhook_token, google_sheet_id;`,
+          [numId, adminRes.rows[0].id]
+        );
+        await refreshRemindersCache().catch(() => {});
+        return upd.rows[0] || null;
+      }
+    }
+    return null;
   } catch (err) {
-    console.error('Error verificando autorización de Telegram:', err.message);
-    return false;
+    console.error('Error resolviendo usuario de Telegram:', err.message);
+    return null;
   }
 };
 
@@ -923,10 +1072,63 @@ bot.on('message', async (msg) => {
   const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
   const caption = (msg.caption || '').trim();
 
-  if (!(await isTelegramUserAuthorized(chatId))) {
-    console.warn(`⛔ Acceso rechazado en Telegram para chat_id=${chatId}`);
-    return bot.sendMessage(chatId, '⛔ No estás autorizado para usar este bot.').catch(() => {});
+  // Comando de vinculación /vincular <codigo> (antes de validar sesión vinculada)
+  if (text.trim().toLowerCase().startsWith('/vincular')) {
+    try {
+      await ensureDBReady();
+      const parts = text.trim().split(/\s+/);
+      const code = (parts[1] || '').trim();
+      if (!code) {
+        return bot.sendMessage(
+          chatId,
+          '🔗 Usá <code>/vincular CODIGO</code> con el código de 6 dígitos generado desde la web en <b>Configuración → Cuenta y Tema</b>.',
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      const codeRes = await pool.query(
+        'SELECT user_id FROM telegram_link_codes WHERE code = $1 AND expires_at > CURRENT_TIMESTAMP LIMIT 1;',
+        [code]
+      );
+      if (codeRes.rows.length === 0) {
+        return bot.sendMessage(
+          chatId,
+          '⚠️ El código es inválido o venció (duran 15 minutos). Generá uno nuevo desde la web.',
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      const targetUserId = codeRes.rows[0].user_id;
+      await pool.query('UPDATE users SET telegram_chat_id = NULL WHERE telegram_chat_id = $1 AND id != $2;', [chatId, targetUserId]);
+      const linkedRes = await pool.query(
+        'UPDATE users SET telegram_chat_id = $1 WHERE id = $2 RETURNING id, username, display_name;',
+        [chatId, targetUserId]
+      );
+      await pool.query('DELETE FROM telegram_link_codes WHERE code = $1;', [code]);
+      await refreshRemindersCache().catch(() => {});
+
+      const linkedUser = linkedRes.rows[0];
+      return bot.sendMessage(
+        chatId,
+        `✅ <b>¡Cuenta vinculada con éxito!</b>\n\nHola <b>${escapeHtml(linkedUser?.display_name || linkedUser?.username || 'Usuario')}</b>, ya podés mandarme tus gastos por texto, audio o foto de ticket y van a aparecer directo en tu billetera.\n\nMandá /start para ver todos los comandos.`,
+        { parse_mode: 'HTML' }
+      );
+    } catch (linkErr) {
+      console.error('Error en /vincular:', linkErr);
+      return bot.sendMessage(chatId, '❌ Error al vincular tu cuenta. Probá generando otro código.');
+    }
   }
+
+  const tgUser = await resolveTelegramUser(chatId);
+  if (!tgUser) {
+    console.warn(`⛔ Acceso sin vincular en Telegram para chat_id=${chatId}`);
+    return bot.sendMessage(
+      chatId,
+      '👋 <b>Tu Telegram todavía no está vinculado a ninguna cuenta.</b>\n\n1. Entrá a <b>Mi Billetera Virtual</b> en la web\n2. Abrí <b>Configuración → Cuenta y Tema</b>\n3. Tocá <b>Generar código</b> y mandame acá:\n<code>/vincular TU_CODIGO</code>',
+      { parse_mode: 'HTML' }
+    ).catch(() => {});
+  }
+  const userId = tgUser.id;
 
   if (chatId) {
     try {
@@ -940,14 +1142,14 @@ bot.on('message', async (msg) => {
 
   if (!text && !voice && !photo) return;
   console.log(
-    `📩 [Telegram] Mensaje de ${chatId}:`,
+    `📩 [Telegram user=${tgUser.username} chat=${chatId}]:`,
     text ? `"${text}"` : (photo ? `[Foto de ticket${caption ? `: "${caption}"` : ''}]` : '[Nota de voz]')
   );
 
   if (text.startsWith('/start')) {
     return bot.sendMessage(
       chatId,
-      '¡Hola! Soy tu bot de gastos. Mandame un texto (ej: "Gasté 5000 en el kiosco"), un audio o una <b>foto de un ticket</b>, y lo guardo al toque en tu base de datos.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /hoy - Ver gastos del día\n• /ultimos - Ver últimos 8 gastos (con edición rápida)\n• /sin_categorizar - Ver gastos pendientes en "Otros"\n• /tarjeta - Resumen proyectado del cierre de tarjeta\n• /reglas - Ver o borrar reglas automáticas\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /deshacer - Borrar el último gasto',
+      `¡Hola <b>${escapeHtml(tgUser.display_name || tgUser.username)}</b>! Soy tu bot de gastos. Mandame un texto (ej: "Gasté 5000 en el kiosco"), un audio o una <b>foto de un ticket</b>, y lo guardo al toque en tu cuenta.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /hoy - Ver gastos del día\n• /ultimos - Ver últimos 8 gastos (con edición rápida)\n• /sin_categorizar - Ver gastos pendientes en "Otros"\n• /tarjeta - Resumen proyectado del cierre de tarjeta\n• /reglas - Ver o borrar reglas automáticas\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /deshacer - Borrar el último gasto`,
       { parse_mode: 'HTML' }
     );
   }
@@ -974,7 +1176,7 @@ bot.on('message', async (msg) => {
         }
       }
 
-      return await enviarCSVGastosPorTelegram(chatId, mes, anio);
+      return await enviarCSVGastosPorTelegram(userId, chatId, mes, anio);
     } catch (error) {
       console.error('Error exportando gastos a CSV:', error);
       return bot.sendMessage(chatId, '❌ Hubo un error al generar el archivo CSV de tus gastos.');
@@ -983,23 +1185,22 @@ bot.on('message', async (msg) => {
 
   if (text.startsWith('/resumen')) {
     try {
-      // Sumamos por categoría usando la fecha actual
       const query = `
         SELECT categoria, SUM(monto) as total
         FROM gastos
-        WHERE chat_id = $1
+        WHERE user_id = $1
         AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(month from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
         AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(year from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
         GROUP BY categoria
         ORDER BY total DESC;
       `;
-      const result = await pool.query(query, [chatId]);
+      const result = await pool.query(query, [userId]);
 
       const mesActual = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(new Date());
       const mesCapitalizado = mesActual.charAt(0).toUpperCase() + mesActual.slice(1);
 
       if (result.rows.length === 0) {
-        return bot.sendMessage(chatId, `No tienes gastos registrados en ${mesCapitalizado}.`);
+        return bot.sendMessage(chatId, `No tenés gastos registrados en ${mesCapitalizado}.`);
       }
 
       let totalMes = 0;
@@ -1008,14 +1209,12 @@ bot.on('message', async (msg) => {
       result.rows.forEach(row => {
         const monto = parseFloat(row.total);
         totalMes += monto;
-        // Limpiamos los guiones bajos para que quede más lindo
         const catLimpia = row.categoria.replace(/_/g, ' ');
         mensaje += `🔸 ${catLimpia}: $${monto.toFixed(2)}\n`;
       });
 
       mensaje += `\n💰 <b>Total gastado:</b> $${totalMes.toFixed(2)}`;
 
-      // Cambiamos a HTML y agregamos botón directo para descargar el CSV
       return bot.sendMessage(chatId, mensaje, {
         parse_mode: 'HTML',
         reply_markup: {
@@ -1036,19 +1235,19 @@ bot.on('message', async (msg) => {
         DELETE FROM gastos
         WHERE id = (
           SELECT id FROM gastos
-          WHERE chat_id = $1
+          WHERE user_id = $1
           ORDER BY fecha DESC
           LIMIT 1
         )
         RETURNING *;
-      `, [chatId]);
+      `, [userId]);
 
       if (result.rows.length === 0) {
         return bot.sendMessage(chatId, 'No encontré ningún gasto reciente para borrar.');
       }
 
       const gastoBorrado = result.rows[0];
-      return bot.sendMessage(chatId, `🗑️ <b>Gasto eliminado:</b>\n$${gastoBorrado.monto} en ${gastoBorrado.descripcion}`, { parse_mode: 'HTML' });
+      return bot.sendMessage(chatId, `🗑️ <b>Gasto eliminado:</b>\n$${gastoBorrado.monto} en ${escapeHtml(gastoBorrado.descripcion)}`, { parse_mode: 'HTML' });
     } catch (error) {
       console.error('Error al deshacer:', error);
       return bot.sendMessage(chatId, '❌ Hubo un error al intentar borrar el último gasto.');
@@ -1060,12 +1259,12 @@ bot.on('message', async (msg) => {
       const query = `
         SELECT categoria, SUM(monto) as total
         FROM gastos
-        WHERE chat_id = $1
+        WHERE user_id = $1
         AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
         GROUP BY categoria
         ORDER BY total DESC;
       `;
-      const result = await pool.query(query, [chatId]);
+      const result = await pool.query(query, [userId]);
 
       if (result.rows.length === 0) {
         return bot.sendMessage(chatId, 'No tenés gastos registrados en el día de hoy.');
@@ -1100,10 +1299,10 @@ bot.on('message', async (msg) => {
       const resSinCat = await pool.query(
         `SELECT id, monto, descripcion, fecha
          FROM gastos
-         WHERE chat_id = $1 AND categoria = 'Otros'
+         WHERE user_id = $1 AND categoria = 'Otros'
          ORDER BY fecha DESC
          LIMIT 10;`,
-        [chatId]
+        [userId]
       );
       if (resSinCat.rows.length === 0) {
         return bot.sendMessage(chatId, '✅ <b>¡Todo limpio!</b> No tenés gastos sin categorizar.', { parse_mode: 'HTML' });
@@ -1150,10 +1349,10 @@ bot.on('message', async (msg) => {
       const resUlt = await pool.query(
         `SELECT id, monto, descripcion, categoria, metodo_pago, fecha
          FROM gastos
-         WHERE chat_id = $1
+         WHERE user_id = $1
          ORDER BY fecha DESC
          LIMIT 8;`,
-        [chatId]
+        [userId]
       );
       if (resUlt.rows.length === 0) {
         return bot.sendMessage(chatId, 'No tenés gastos registrados todavía.');
@@ -1204,29 +1403,30 @@ bot.on('message', async (msg) => {
   if (text.startsWith('/tarjeta')) {
     try {
       const [tarjetasRes, cuotasRes, subsRes, onePayRes] = await Promise.all([
-        pool.query("SELECT id, nombre, banco, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento, es_default FROM tarjetas ORDER BY es_default DESC, id ASC;"),
+        pool.query("SELECT id, nombre, banco, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento, es_default FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC;", [userId]),
         pool.query(`
           SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.numero_cuota, c.descripcion, c.cuotas_totales, c.tarjeta_id, t.nombre as tarjeta_nombre
           FROM cuotas_tarjeta ct
           JOIN compras_tarjeta c ON ct.compra_id = c.id
           LEFT JOIN tarjetas t ON c.tarjeta_id = t.id
-          WHERE ct.estado = 'Pendiente'
+          WHERE ct.estado = 'Pendiente' AND c.user_id = $1
           ORDER BY c.id, ct.numero_cuota ASC;
-        `),
+        `, [userId]),
         pool.query(`
           SELECT s.id, s.descripcion, s.monto, s.tarjeta_id, t.nombre as tarjeta_nombre
           FROM suscripciones s
           LEFT JOIN tarjetas t ON s.tarjeta_id = t.id
+          WHERE s.user_id = $1
           ORDER BY s.monto DESC;
-        `),
+        `, [userId]),
         pool.query(`
           SELECT COALESCE(SUM(monto), 0) as total, COUNT(*) as cantidad
           FROM gastos
-          WHERE chat_id = $1
+          WHERE user_id = $1
             AND metodo_pago = 'Tarjeta_Credito'
             AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(month from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'))
             AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = extract(year from (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'));
-        `, [chatId])
+        `, [userId])
       ]);
 
       let msgCard = `💳 <b>Resumen Proyectado de Tarjetas</b>\n\n`;
@@ -1305,7 +1505,8 @@ bot.on('message', async (msg) => {
   if (text.startsWith('/reglas')) {
     try {
       const rulesRes = await pool.query(
-        'SELECT id, patron, descripcion_override, categoria, subcategoria FROM reglas_categorizacion ORDER BY id DESC LIMIT 20;'
+        'SELECT id, patron, descripcion_override, categoria, subcategoria FROM reglas_categorizacion WHERE user_id = $1 ORDER BY id DESC LIMIT 20;',
+        [userId]
       );
       if (rulesRes.rows.length === 0) {
         return bot.sendMessage(
@@ -1350,8 +1551,8 @@ bot.on('message', async (msg) => {
 
       if (msg.reply_to_message && msg.reply_to_message.message_id) {
         const replyRes = await pool.query(
-          'SELECT gasto_id FROM webhook_events WHERE telegram_message_id = $1 AND gasto_id IS NOT NULL LIMIT 1;',
-          [msg.reply_to_message.message_id]
+          'SELECT gasto_id FROM webhook_events WHERE telegram_message_id = $1 AND user_id = $2 AND gasto_id IS NOT NULL LIMIT 1;',
+          [msg.reply_to_message.message_id, userId]
         );
         if (replyRes.rows.length > 0) {
           targetEdit = {
@@ -1380,7 +1581,7 @@ bot.on('message', async (msg) => {
           bot.sendMessage(chatId, '🎙️ Procesando aclaración por audio...');
           voiceBase64 = await downloadTelegramVoiceBase64(voice.file_id);
         }
-        return await aplicarEdicionGastoTelegram(chatId, targetEdit.gasto_id, text, voiceBase64, targetEdit.source_message_id);
+        return await aplicarEdicionGastoTelegram(userId, chatId, targetEdit.gasto_id, text, voiceBase64, targetEdit.source_message_id);
       }
     } catch (editErr) {
       console.error('Error aplicando edición de gasto:', editErr);
@@ -1400,7 +1601,7 @@ bot.on('message', async (msg) => {
 
       for (const modelName of MODEL_CANDIDATES) {
         try {
-          const dynamicModel = await getGeminiModel(modelName);
+          const dynamicModel = await getGeminiModel(modelName, userId);
           const geminiResult = await dynamicModel.generateContent([
             {
               inlineData: {
@@ -1434,7 +1635,7 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 
       for (const modelName of MODEL_CANDIDATES) {
         try {
-          const dynamicModel = await getGeminiModel(modelName);
+          const dynamicModel = await getGeminiModel(modelName, userId);
           const geminiResult = await dynamicModel.generateContent([
             {
               inlineData: {
@@ -1459,7 +1660,7 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       // Es texto: Intentamos con Gemini primero
       for (const modelName of MODEL_CANDIDATES) {
         try {
-          const dynamicModel = await getGeminiModel(modelName);
+          const dynamicModel = await getGeminiModel(modelName, userId);
           const prompt = `Extrae los datos al JSON solicitado: "${text}"`;
           const geminiResult = await dynamicModel.generateContent(prompt);
           let jsonText = geminiResult.response.text();
@@ -1522,15 +1723,15 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
           : fRaw;
 
         const q = `
-          INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-          VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
           RETURNING *;
         `;
-        const resIns = await pool.query(q, [chatId, montoNum, desc, cat, sub, metodo, f]);
+        const resIns = await pool.query(q, [userId, chatId, montoNum, desc, cat, sub, metodo, f]);
         const row = resIns.rows[0];
         insertedIds.push(row.id);
-        appendGastoToSheets(row);
-        triggerBudgetCheck(cat);
+        appendGastoToSheets(row, tgUser.google_sheet_id || null);
+        triggerBudgetCheck(userId, cat);
 
         const emoji = getCategoryEmoji(cat);
         const iconoPago = metodo === 'Tarjeta_Credito' ? '💳' : '💵';
@@ -1592,11 +1793,14 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
         monto_total = montoNum * cuotas;
       }
 
+      const defCardRes = await pool.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
+      const defTarjetaId = defCardRes.rows[0]?.id || null;
+
       const queryCompra = `
-        INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP)) RETURNING id;
+        INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra, tarjeta_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE(($9::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $10) RETURNING id;
       `;
-      const resultCompra = await pool.query(queryCompra, [chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal]);
+      const resultCompra = await pool.query(queryCompra, [userId, chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal, defTarjetaId]);
       const compraId = resultCompra.rows[0].id;
 
       const cuotasPromises = [];
@@ -1622,17 +1826,23 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
     }
 
     // Compra común (Débito/Efectivo o 1 cuota)
+    let defTarjetaId = null;
+    if (metodo_pago === 'Tarjeta_Credito') {
+      const defCardRes = await pool.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
+      defTarjetaId = defCardRes.rows[0]?.id || null;
+    }
+
     const query = `
-      INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-      VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9)
       RETURNING *;
     `;
-    const values = [chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal];
+    const values = [userId, chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal, defTarjetaId];
     const queryResult = await pool.query(query, values);
     const nuevoGasto = queryResult.rows[0];
 
-    appendGastoToSheets(nuevoGasto);
-    triggerBudgetCheck(categoria);
+    appendGastoToSheets(nuevoGasto, tgUser.google_sheet_id || null);
+    triggerBudgetCheck(userId, categoria);
 
     const iconoPago = metodo_pago === 'Tarjeta_Credito' ? '💳 Tarjeta de Crédito (1 pago)' : '💵 Débito / Efectivo';
     const replyMsg = `✅ <b>Gasto registrado</b>\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}`;
@@ -1661,14 +1871,25 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 });
 
 // --- ⏰ LÓGICA DE RECORDATORIOS INTELIGENTES POR TELEGRAM ---
-const enviarRecordatorioTelegram = async (targetChatId, isTest = false) => {
+const enviarRecordatorioTelegram = async (targetUser, isTest = false) => {
   try {
-    const todayRes = await pool.query(`
-      SELECT COALESCE(SUM(monto), 0) as total, COUNT(id) as cantidad
-      FROM gastos
-      WHERE chat_id = $1 
-      AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
-    `, [targetChatId]);
+    const targetChatId = typeof targetUser === 'object' ? Number(targetUser.chat_id) : Number(targetUser);
+    const targetUserId = typeof targetUser === 'object' ? Number(targetUser.user_id || targetUser.id || 1) : null;
+    if (!targetChatId || Number.isNaN(targetChatId)) return;
+
+    const todayRes = targetUserId
+      ? await pool.query(`
+          SELECT COALESCE(SUM(monto), 0) as total, COUNT(id) as cantidad
+          FROM gastos
+          WHERE user_id = $1
+          AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
+        `, [targetUserId])
+      : await pool.query(`
+          SELECT COALESCE(SUM(monto), 0) as total, COUNT(id) as cantidad
+          FROM gastos
+          WHERE chat_id = $1
+          AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
+        `, [targetChatId]);
 
     const totalHoy = parseFloat(todayRes.rows[0].total || 0);
     const cantHoy = parseInt(todayRes.rows[0].cantidad || 0);
@@ -1700,64 +1921,51 @@ const enviarRecordatorioTelegram = async (targetChatId, isTest = false) => {
   }
 };
 
-// Helper para obtener chat_ids de usuarios a notificar
+// Helper para obtener chat_ids de usuarios vinculados
 const obtenerChatIdsNotificaciones = async () => {
-  const ids = new Set(USUARIOS_AUTORIZADOS.filter(id => id && id !== 0));
-
   try {
-    const resUsers = await pool.query('SELECT chat_id FROM telegram_users WHERE chat_id IS NOT NULL AND chat_id != 0;');
-    resUsers.rows.forEach(r => {
-      const cid = parseInt(r.chat_id, 10);
-      if (!isNaN(cid) && cid !== 0) ids.add(cid);
-    });
+    const res = await pool.query('SELECT telegram_chat_id FROM users WHERE telegram_chat_id IS NOT NULL AND telegram_chat_id != 0;');
+    const ids = res.rows.map(r => parseInt(r.telegram_chat_id, 10)).filter(id => !isNaN(id) && id !== 0);
+    if (ids.length > 0) return ids;
   } catch (e) {}
-
-  try {
-    const resGastos = await pool.query('SELECT DISTINCT chat_id FROM gastos WHERE chat_id IS NOT NULL AND chat_id != 0;');
-    resGastos.rows.forEach(r => {
-      const cid = parseInt(r.chat_id, 10);
-      if (!isNaN(cid) && cid !== 0) ids.add(cid);
-    });
-  } catch (e) {}
-
-  try {
-    const resCompras = await pool.query('SELECT DISTINCT chat_id FROM compras_tarjeta WHERE chat_id IS NOT NULL AND chat_id != 0;');
-    resCompras.rows.forEach(r => {
-      const cid = parseInt(r.chat_id, 10);
-      if (!isNaN(cid) && cid !== 0) ids.add(cid);
-    });
-  } catch (e) {}
-
-  return Array.from(ids);
+  return USUARIOS_AUTORIZADOS.filter(id => id && id !== 0);
 };
 
 // Registrar handlers de la API de recordatorio
-setSendTestNotification(async () => {
-  const chatIds = await obtenerChatIdsNotificaciones();
-  if (chatIds.length === 0) {
-    throw new Error('No se encontraron usuarios de Telegram registrados. Enviá un mensaje o /start al Bot de Telegram primero.');
+setSendTestNotification(async (userId = 1) => {
+  const userRes = await pool.query(
+    'SELECT id AS user_id, telegram_chat_id AS chat_id FROM users WHERE id = $1 LIMIT 1;',
+    [userId]
+  );
+  const chatId = userRes.rows[0]?.chat_id ? Number(userRes.rows[0].chat_id) : null;
+  if (!chatId) {
+    throw new Error('Tu cuenta no tiene Telegram vinculado todavía. Generá un código en Configuración → Cuenta y Tema.');
   }
-  for (const cid of chatIds) {
-    await enviarRecordatorioTelegram(cid, true);
-  }
+  await enviarRecordatorioTelegram({ user_id: userId, chat_id: chatId }, true);
 });
 
-setTriggerReminder(async (forced = false) => {
-  const configRes = await pool.query('SELECT hora, activo FROM recordatorio_config WHERE id = 1;');
-  if (configRes.rows.length === 0) return { count: 0, message: 'Sin configuración' };
-  const { hora, activo } = configRes.rows[0];
-  if (!activo && !forced) return { count: 0, message: 'Recordatorios desactivados' };
-
-  const chatIds = await obtenerChatIdsNotificaciones();
-  for (const cid of chatIds) {
-    await enviarRecordatorioTelegram(cid, false);
+setTriggerReminder(async (forced = false, scopedUserId = null) => {
+  await ensureDBReady();
+  await refreshRemindersCache();
+  const targets = scopedUserId
+    ? remindersCache.filter(r => Number(r.user_id) === Number(scopedUserId))
+    : remindersCache;
+  let sentCount = 0;
+  for (const r of targets) {
+    if (!r.activo && !forced) continue;
+    await enviarRecordatorioTelegram(r, false);
+    sentCount++;
   }
-  return { count: chatIds.length, hora, activo };
+  return { count: sentCount, hora: targets[0]?.hora || '21:30', activo: targets.some(t => t.activo) };
 });
 
-const triggerBudgetCheck = (categoria) => {
-  obtenerChatIdsNotificaciones()
-    .then(chatIds => checkAndNotifyBudgets({ pool, bot, chatIds, categoria, getCategoryEmoji }))
+const triggerBudgetCheck = (userId, categoria) => {
+  pool.query('SELECT telegram_chat_id FROM users WHERE id = $1 LIMIT 1;', [userId || 1])
+    .then(res => {
+      const chatId = res.rows[0]?.telegram_chat_id ? Number(res.rows[0].telegram_chat_id) : null;
+      if (!chatId) return;
+      return checkAndNotifyBudgets({ pool, bot, chatIds: [chatId], userId: userId || 1, categoria, getCategoryEmoji });
+    })
     .catch(err => console.warn('Error chequeando presupuestos:', err.message));
 };
 
@@ -1780,10 +1988,12 @@ bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
-  if (!(await isTelegramUserAuthorized(chatId))) {
+  const tgUser = await resolveTelegramUser(chatId);
+  if (!tgUser) {
     console.warn(`⛔ Callback rechazado en Telegram para chat_id=${chatId}`);
-    return bot.answerCallbackQuery(query.id, { text: '⛔ No autorizado.' }).catch(() => {});
+    return bot.answerCallbackQuery(query.id, { text: '⛔ Vinculá tu cuenta desde la web con /vincular.' }).catch(() => {});
   }
+  const userId = tgUser.id;
 
   try {
     if (data === 'rec_ok') {
@@ -1805,9 +2015,9 @@ bot.on('callback_query', async (query) => {
       const result = await pool.query(`
         SELECT descripcion, monto, categoria, metodo_pago
         FROM gastos
-        WHERE chat_id = $1 AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+        WHERE user_id = $1 AND (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
         ORDER BY fecha DESC;
-      `, [chatId]);
+      `, [userId]);
 
       if (result.rows.length === 0) {
         return bot.sendMessage(chatId, 'No tenés gastos registrados hoy.');
@@ -1818,17 +2028,17 @@ bot.on('callback_query', async (query) => {
         const montoNum = parseFloat(g.monto);
         total += montoNum;
         const icono = g.metodo_pago === 'Tarjeta_Credito' ? '💳' : '💵';
-        msg += `• <b>$${montoNum.toLocaleString('es-AR')}</b> ${icono} - ${g.descripcion} (<i>${g.categoria.replace(/_/g, ' ')}</i>)\n`;
+        msg += `• <b>$${montoNum.toLocaleString('es-AR')}</b> ${icono} - ${escapeHtml(g.descripcion)} (<i>${g.categoria.replace(/_/g, ' ')}</i>)\n`;
       });
       msg += `\n💰 <b>Total hoy: $${total.toLocaleString('es-AR')}</b>`;
       bot.sendMessage(chatId, msg, { parse_mode: 'HTML' });
     } else if (data.startsWith('undo_gasto_')) {
       const gastoId = data.replace('undo_gasto_', '');
-      const delRes = await pool.query('DELETE FROM gastos WHERE id = $1 AND chat_id = $2 RETURNING *', [gastoId, chatId]);
+      const delRes = await pool.query('DELETE FROM gastos WHERE id = $1 AND user_id = $2 RETURNING *', [gastoId, userId]);
       if (delRes.rows.length > 0) {
         const g = delRes.rows[0];
         await bot.answerCallbackQuery(query.id, { text: '¡Gasto eliminado!' });
-        await bot.editMessageText(`🗑️ <b>Gasto eliminado:</b>\n$${parseFloat(g.monto).toLocaleString('es-AR')} en <i>${g.descripcion}</i>`, {
+        await bot.editMessageText(`🗑️ <b>Gasto eliminado:</b>\n$${parseFloat(g.monto).toLocaleString('es-AR')} en <i>${escapeHtml(g.descripcion)}</i>`, {
           chat_id: chatId,
           message_id: query.message.message_id,
           parse_mode: 'HTML'
@@ -1838,12 +2048,16 @@ bot.on('callback_query', async (query) => {
       }
     } else if (data.startsWith('undo_compra_')) {
       const compraId = data.replace('undo_compra_', '');
+      const checkComp = await pool.query('SELECT id FROM compras_tarjeta WHERE id = $1 AND user_id = $2;', [compraId, userId]);
+      if (checkComp.rows.length === 0) {
+        return bot.answerCallbackQuery(query.id, { text: 'La compra ya fue eliminada.' });
+      }
       await pool.query('DELETE FROM cuotas_tarjeta WHERE compra_id = $1', [compraId]);
-      const delRes = await pool.query('DELETE FROM compras_tarjeta WHERE id = $1 AND chat_id = $2 RETURNING *', [compraId, chatId]);
+      const delRes = await pool.query('DELETE FROM compras_tarjeta WHERE id = $1 AND user_id = $2 RETURNING *', [compraId, userId]);
       if (delRes.rows.length > 0) {
         const c = delRes.rows[0];
         await bot.answerCallbackQuery(query.id, { text: '¡Compra eliminada!' });
-        await bot.editMessageText(`🗑️ <b>Compra eliminada:</b>\n$${parseFloat(c.monto_total).toLocaleString('es-AR')} en <i>${c.descripcion}</i> (${c.cuotas_totales} cuotas)`, {
+        await bot.editMessageText(`🗑️ <b>Compra eliminada:</b>\n$${parseFloat(c.monto_total).toLocaleString('es-AR')} en <i>${escapeHtml(c.descripcion)}</i> (${c.cuotas_totales} cuotas)`, {
           chat_id: chatId,
           message_id: query.message.message_id,
           parse_mode: 'HTML'
@@ -1854,7 +2068,7 @@ bot.on('callback_query', async (query) => {
     } else if (data.startsWith('undo_batch_')) {
       const ids = data.replace('undo_batch_', '').split(',').map(Number).filter(Boolean);
       if (ids.length > 0) {
-        await pool.query('DELETE FROM gastos WHERE id = ANY($1::int[]) AND chat_id = $2', [ids, chatId]);
+        await pool.query('DELETE FROM gastos WHERE id = ANY($1::int[]) AND user_id = $2', [ids, userId]);
         await bot.answerCallbackQuery(query.id, { text: `Se eliminaron ${ids.length} gastos.` });
         await bot.editMessageText(`🗑️ <b>Se eliminaron los ${ids.length} gastos correctamente.</b>`, {
           chat_id: chatId,
@@ -1864,7 +2078,7 @@ bot.on('callback_query', async (query) => {
       }
     } else if (data.startsWith('edit_gasto_')) {
       const gastoId = parseInt(data.replace('edit_gasto_', ''), 10);
-      const gRes = await pool.query('SELECT id, descripcion, monto FROM gastos WHERE id = $1 AND chat_id = $2;', [gastoId, chatId]);
+      const gRes = await pool.query('SELECT id, descripcion, monto FROM gastos WHERE id = $1 AND user_id = $2;', [gastoId, userId]);
       if (gRes.rows.length === 0) {
         return bot.answerCallbackQuery(query.id, { text: 'El gasto ya no existe.' });
       }
@@ -1882,7 +2096,7 @@ bot.on('callback_query', async (query) => {
 
       let cats = [];
       try {
-        const catRes = await pool.query('SELECT config FROM categorias_config WHERE id = 1;');
+        const catRes = await pool.query('SELECT config FROM categorias_config WHERE user_id = $1 LIMIT 1;', [userId]);
         if (catRes.rows.length > 0 && Array.isArray(catRes.rows[0].config)) {
           cats = catRes.rows[0].config;
         }
@@ -1906,7 +2120,7 @@ bot.on('callback_query', async (query) => {
       await bot.answerCallbackQuery(query.id);
       await bot.sendMessage(
         chatId,
-        `✏️ <b>Editar gasto:</b> <i>${gasto.descripcion}</i> ($${parseFloat(gasto.monto).toLocaleString('es-AR', { maximumFractionDigits: 2 })})\n\nEscribime (o mandame un audio) contando <b>de qué fue</b> (ej: <code>Asado con amigos</code>, <code>Alquiler</code>) y lo actualizo solo.\n\nO elegí rápido una categoría acá abajo:`,
+        `✏️ <b>Editar gasto:</b> <i>${escapeHtml(gasto.descripcion)}</i> ($${parseFloat(gasto.monto).toLocaleString('es-AR', { maximumFractionDigits: 2 })})\n\nEscribime (o mandame un audio) contando <b>de qué fue</b> (ej: <code>Asado con amigos</code>, <code>Alquiler</code>) y lo actualizo solo.\n\nO elegí rápido una categoría acá abajo:`,
         {
           parse_mode: 'HTML',
           reply_markup: { inline_keyboard: keyboard }
@@ -1917,7 +2131,7 @@ bot.on('callback_query', async (query) => {
       const gastoId = parseInt(gastoIdStr, 10);
       const catIdx = parseInt(catIdxStr, 10);
 
-      const catRes = await pool.query('SELECT config FROM categorias_config WHERE id = 1;');
+      const catRes = await pool.query('SELECT config FROM categorias_config WHERE user_id = $1 LIMIT 1;', [userId]);
       const cats = (catRes.rows[0] && Array.isArray(catRes.rows[0].config)) ? catRes.rows[0].config : [];
       const selectedCat = cats[catIdx];
       if (!selectedCat) {
@@ -1932,8 +2146,8 @@ bot.on('callback_query', async (query) => {
         : 'Otros';
 
       const updRes = await pool.query(
-        'UPDATE gastos SET categoria = $1, subcategoria = $2 WHERE id = $3 AND chat_id = $4 RETURNING *;',
-        [selectedCat.id, subcategoria, gastoId, chatId]
+        'UPDATE gastos SET categoria = $1, subcategoria = $2 WHERE id = $3 AND user_id = $4 RETURNING *;',
+        [selectedCat.id, subcategoria, gastoId, userId]
       );
       await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
 
@@ -1972,7 +2186,7 @@ bot.on('callback_query', async (query) => {
       });
     } else if (data.startsWith('remember_rule_')) {
       const gastoId = parseInt(data.replace('remember_rule_', ''), 10);
-      const savedRule = await promoteSuggestionToRule(pool, gastoId);
+      const savedRule = await promoteSuggestionToRule(pool, gastoId, userId);
       if (!savedRule) {
         return bot.answerCallbackQuery(query.id, { text: 'La sugerencia ya expiró o fue aplicada.' });
       }
@@ -1990,7 +2204,7 @@ bot.on('callback_query', async (query) => {
       );
     } else if (data.startsWith('del_rule_')) {
       const ruleId = parseInt(data.replace('del_rule_', ''), 10);
-      const delRes = await pool.query('DELETE FROM reglas_categorizacion WHERE id = $1 RETURNING patron;', [ruleId]);
+      const delRes = await pool.query('DELETE FROM reglas_categorizacion WHERE id = $1 AND user_id = $2 RETURNING patron;', [ruleId, userId]);
       if (delRes.rows.length === 0) {
         return bot.answerCallbackQuery(query.id, { text: 'La regla ya fue eliminada.' });
       }
@@ -2013,21 +2227,19 @@ bot.on('callback_query', async (query) => {
     } else if (data === 'export_csv_actual') {
       await bot.answerCallbackQuery(query.id, { text: 'Generando CSV...' });
       const hoy = new Date();
-      await enviarCSVGastosPorTelegram(chatId, hoy.getMonth() + 1, hoy.getFullYear());
+      await enviarCSVGastosPorTelegram(userId, chatId, hoy.getMonth() + 1, hoy.getFullYear());
     }
   } catch (err) {
     console.error('Error procesando callback_query:', err);
   }
 });
 
-// Cron job en segundo plano: Revisa la hora cada minuto
-let ultimoMinutoEnviado = '';
+// Cron job en memoria (no despierta Neon cuando no coincide ningún recordatorio)
+let lastSentPerUser = new Map();
 cron.schedule('* * * * *', async () => {
   try {
-    const configRes = await pool.query('SELECT hora, activo FROM recordatorio_config WHERE id = 1;');
-    if (configRes.rows.length === 0 || !configRes.rows[0].activo) return;
+    if (!dbReady || remindersCache.length === 0) return;
 
-    const { hora } = configRes.rows[0];
     const now = new Date();
     const formatter = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'America/Argentina/Buenos_Aires',
@@ -2036,14 +2248,15 @@ cron.schedule('* * * * *', async () => {
       hour12: false
     });
     const currentHHMM = formatter.format(now);
+    const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(now);
 
-    if (currentHHMM === hora && ultimoMinutoEnviado !== currentHHMM) {
-      ultimoMinutoEnviado = currentHHMM;
-      console.log(`⏰ Cron ejecutando recordatorio diario de las ${hora}...`);
-      const targetIds = await obtenerChatIdsNotificaciones();
-      for (const uid of targetIds) {
-        await enviarRecordatorioTelegram(uid);
-      }
+    for (const r of remindersCache) {
+      if (!r.activo || !r.chat_id || r.hora !== currentHHMM) continue;
+      const sentKey = `${dayKey} ${currentHHMM}`;
+      if (lastSentPerUser.get(r.user_id) === sentKey) continue;
+      lastSentPerUser.set(r.user_id, sentKey);
+      console.log(`⏰ Cron ejecutando recordatorio de las ${currentHHMM} para user_id=${r.user_id}...`);
+      await enviarRecordatorioTelegram(r);
     }
   } catch (err) {
     console.error('Error en cron de recordatorio:', err);

@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { findMatchingRule, escapeHtml } = require('../services/rules.service');
+const { getUserByWebhookSecret } = require('../services/users.service');
 
 const router = express.Router();
 
@@ -371,7 +372,7 @@ const parseUalaDateToUtcIso = (rawText, fallbackTimestamp) => {
   return normalizeDateInput(fallbackTimestamp);
 };
 
-const parseWithGemini = async (rawText) => {
+const parseWithGemini = async (rawText, userId = 1) => {
   if (!deps.getGeminiModel) return null;
   const candidates = deps.modelCandidates || ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
@@ -394,7 +395,7 @@ Formato exacto:
 
   for (const modelName of candidates) {
     try {
-      const model = await deps.getGeminiModel(modelName);
+      const model = await deps.getGeminiModel(modelName, userId);
       const result = await model.generateContent(prompt);
       let jsonText = result.response.text();
       jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -418,13 +419,8 @@ const defaultEmoji = (categoriaId) => {
 };
 
 router.post('/uala', async (req, res) => {
-  const expectedSecret = process.env.UALA_WEBHOOK_SECRET;
-  if (!expectedSecret || !expectedSecret.trim()) {
-    return res.status(503).json({ error: 'UALA_WEBHOOK_SECRET no está configurada en el servidor' });
-  }
-
   const providedSecret = extractWebhookSecret(req);
-  if (!providedSecret || !safeTimingEqual(providedSecret, expectedSecret.trim())) {
+  if (!providedSecret) {
     return res.status(401).json({ error: 'Webhook secret inválido o faltante' });
   }
 
@@ -436,6 +432,12 @@ router.post('/uala', async (req, res) => {
       return res.status(503).json({ error: 'Base de datos no disponible' });
     }
 
+    const webhookUser = await getUserByWebhookSecret(deps.pool, providedSecret);
+    if (!webhookUser) {
+      return res.status(401).json({ error: 'Webhook secret inválido o faltante' });
+    }
+    const targetUserId = webhookUser.id || 1;
+
     const { source, rawText, amount, merchant, eventId, fecha } = normalizePayload(req.body);
     if (!rawText) {
       return res.status(400).json({ error: 'Payload vacío' });
@@ -446,7 +448,7 @@ router.post('/uala', async (req, res) => {
       return res.status(200).json({ ignored: true, reason: filterCheck.reason });
     }
 
-    let parsed = await parseWithGemini(rawText);
+    let parsed = await parseWithGemini(rawText, targetUserId);
     if (parsed && parsed.es_gasto === false) {
       return res.status(200).json({ ignored: true, reason: 'Clasificado como no-gasto por IA' });
     }
@@ -473,7 +475,7 @@ router.post('/uala', async (req, res) => {
     let categoria = parsed.categoria || 'Otros';
     let subcategoria = parsed.subcategoria || 'Otros';
 
-    const matchedRule = await findMatchingRule(deps.pool, rawText, originalDescripcion);
+    const matchedRule = await findMatchingRule(deps.pool, rawText, originalDescripcion, targetUserId);
     if (matchedRule) {
       categoria = matchedRule.categoria;
       subcategoria = matchedRule.subcategoria || 'Otros';
@@ -496,11 +498,11 @@ router.post('/uala', async (req, res) => {
     });
 
     const dedupRes = await deps.pool.query(
-      `INSERT INTO webhook_events (event_hash, source, raw_text)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (event_hash) DO NOTHING
+      `INSERT INTO webhook_events (user_id, event_hash, source, raw_text)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, event_hash) DO NOTHING
        RETURNING id;`,
-      [eventHash, source, rawText.slice(0, 2000)]
+      [targetUserId, eventHash, source, rawText.slice(0, 2000)]
     );
 
     if (dedupRes.rows.length === 0) {
@@ -510,7 +512,12 @@ router.post('/uala', async (req, res) => {
     const webhookEventId = dedupRes.rows[0].id;
 
     try {
-      const chatIds = deps.obtenerChatIdsNotificaciones ? await deps.obtenerChatIdsNotificaciones() : [];
+      let chatIds = [];
+      if (webhookUser.telegram_chat_id) {
+        chatIds = [Number(webhookUser.telegram_chat_id)];
+      } else if (targetUserId === 1 && deps.obtenerChatIdsNotificaciones) {
+        chatIds = await deps.obtenerChatIdsNotificaciones();
+      }
       const chatId = chatIds[0] || 0;
       const bot = deps.getBot ? deps.getBot() : null;
 
@@ -550,10 +557,10 @@ router.post('/uala', async (req, res) => {
         }
 
         const compraRes = await deps.pool.query(
-          `INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+          `INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, fecha_compra)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE(($9::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
            RETURNING id;`,
-          [chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal]
+          [targetUserId, chatId, descripcion, monto_total, cuotas, monto_por_cuota, categoria, subcategoria, fechaVal]
         );
         const compraId = compraRes.rows[0].id;
 
@@ -569,7 +576,7 @@ router.post('/uala', async (req, res) => {
         await Promise.all(cuotasPromises);
 
         if (bot && chatIds.length > 0) {
-          const msg = `🟣 <b>Compra automática de Ualá (cuotas)</b>\n💳 <b>Monto Total:</b> $${monto_total.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n🔢 <b>Plan:</b> ${cuotas} cuotas de $${monto_por_cuota.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}${fechaTexto}`;
+          const msg = `🟣 <b>Compra automática de Ualá (cuotas)</b>\n💳 <b>Monto Total:</b> $${monto_total.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n🔢 <b>Plan:</b> ${cuotas} cuotas de $${monto_por_cuota.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n📝 <b>Detalle:</b> ${escapeHtml(descripcion)}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}${fechaTexto}`;
           for (const cid of chatIds) {
             await bot.sendMessage(cid, msg, {
               parse_mode: 'HTML',
@@ -586,25 +593,26 @@ router.post('/uala', async (req, res) => {
           compra_id: compraId,
           monto_total,
           cuotas,
+          user_id: targetUserId,
           matched_rule: matchedRule ? matchedRule.patron : null
         });
       }
 
       const gastoRes = await deps.pool.query(
-        `INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
          RETURNING *;`,
-        [chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal]
+        [targetUserId, chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal]
       );
       const nuevoGasto = gastoRes.rows[0];
 
       await deps.pool.query('UPDATE webhook_events SET gasto_id = $1 WHERE id = $2;', [nuevoGasto.id, webhookEventId]);
 
       if (deps.appendGastoToSheets) {
-        deps.appendGastoToSheets(nuevoGasto);
+        deps.appendGastoToSheets(nuevoGasto, webhookUser.google_sheet_id || null);
       }
       if (deps.onGastoCreated) {
-        deps.onGastoCreated(nuevoGasto.categoria);
+        deps.onGastoCreated(targetUserId, nuevoGasto.categoria);
       }
 
       if (bot && chatIds.length > 0) {
@@ -642,6 +650,7 @@ router.post('/uala', async (req, res) => {
 
       return res.status(201).json({
         success: true,
+        user_id: targetUserId,
         gasto: nuevoGasto,
         matched_rule: matchedRule ? matchedRule.patron : null
       });

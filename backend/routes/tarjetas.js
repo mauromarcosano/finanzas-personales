@@ -4,6 +4,7 @@ const pool = require('../db');
 
 const TARJETA_SELECT_COLS = `
   id,
+  user_id,
   nombre,
   banco,
   color,
@@ -13,14 +14,17 @@ const TARJETA_SELECT_COLS = `
   created_at
 `;
 
-// Obtener todas las tarjetas ordenadas con la default primero
+// Obtener todas las tarjetas del usuario ordenadas con la default primero
 router.get('/', async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT ${TARJETA_SELECT_COLS}
-      FROM tarjetas
-      ORDER BY es_default DESC, id ASC;
-    `);
+    const userId = req.userId || 1;
+    const result = await pool.query(
+      `SELECT ${TARJETA_SELECT_COLS}
+       FROM tarjetas
+       WHERE user_id = $1
+       ORDER BY es_default DESC, id ASC;`,
+      [userId]
+    );
     res.json(result.rows);
   } catch (err) {
     console.error('Error obteniendo tarjetas:', err);
@@ -28,10 +32,11 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Crear una nueva tarjeta
+// Crear una nueva tarjeta para el usuario
 router.post('/', async (req, res) => {
   const client = await pool.connect();
   try {
+    const userId = req.userId || 1;
     const {
       nombre,
       banco = 'otra',
@@ -49,14 +54,15 @@ router.post('/', async (req, res) => {
     await client.query('BEGIN');
 
     if (es_default === true) {
-      await client.query('UPDATE tarjetas SET es_default = false WHERE es_default = true;');
+      await client.query('UPDATE tarjetas SET es_default = false WHERE user_id = $1 AND es_default = true;', [userId]);
     }
 
     const insertRes = await client.query(
-      `INSERT INTO tarjetas (nombre, banco, color, fecha_cierre, fecha_vencimiento, es_default)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO tarjetas (user_id, nombre, banco, color, fecha_cierre, fecha_vencimiento, es_default)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING ${TARJETA_SELECT_COLS};`,
       [
+        userId,
         cleanNombre,
         String(banco || 'otra').toLowerCase().trim(),
         color || '#5E6AD2',
@@ -67,7 +73,7 @@ router.post('/', async (req, res) => {
     );
 
     const created = insertRes.rows[0];
-    if (created.es_default && (created.fecha_cierre || created.fecha_vencimiento)) {
+    if (created.es_default && userId === 1 && (created.fecha_cierre || created.fecha_vencimiento)) {
       const upd = await client.query(
         'UPDATE tarjeta_config SET fecha_cierre = COALESCE($1, fecha_cierre), fecha_vencimiento = COALESCE($2, fecha_vencimiento);',
         [created.fecha_cierre, created.fecha_vencimiento]
@@ -91,16 +97,20 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Actualizar una tarjeta existente
+// Actualizar una tarjeta existente del usuario
 router.put('/:id', async (req, res) => {
   const client = await pool.connect();
   try {
+    const userId = req.userId || 1;
     const { id } = req.params;
     const { nombre, banco, color, fecha_cierre, fecha_vencimiento, es_default } = req.body || {};
 
     await client.query('BEGIN');
 
-    const existingRes = await client.query(`SELECT ${TARJETA_SELECT_COLS} FROM tarjetas WHERE id = $1;`, [id]);
+    const existingRes = await client.query(
+      `SELECT ${TARJETA_SELECT_COLS} FROM tarjetas WHERE id = $1 AND user_id = $2;`,
+      [id, userId]
+    );
     if (existingRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Tarjeta no encontrada' });
@@ -115,19 +125,19 @@ router.put('/:id', async (req, res) => {
     const nextDefault = es_default !== undefined ? Boolean(es_default) : existing.es_default;
 
     if (nextDefault === true) {
-      await client.query('UPDATE tarjetas SET es_default = false WHERE id != $1 AND es_default = true;', [id]);
+      await client.query('UPDATE tarjetas SET es_default = false WHERE user_id = $1 AND id != $2 AND es_default = true;', [userId, id]);
     }
 
     const updRes = await client.query(
       `UPDATE tarjetas
        SET nombre = $1, banco = $2, color = $3, fecha_cierre = $4, fecha_vencimiento = $5, es_default = $6
-       WHERE id = $7
+       WHERE id = $7 AND user_id = $8
        RETURNING ${TARJETA_SELECT_COLS};`,
-      [nextNombre, nextBanco, nextColor, nextCierre, nextVenc, nextDefault, id]
+      [nextNombre, nextBanco, nextColor, nextCierre, nextVenc, nextDefault, id, userId]
     );
 
     const updated = updRes.rows[0];
-    if (updated.es_default && (updated.fecha_cierre || updated.fecha_vencimiento)) {
+    if (updated.es_default && userId === 1 && (updated.fecha_cierre || updated.fecha_vencimiento)) {
       const syncUpd = await client.query(
         'UPDATE tarjeta_config SET fecha_cierre = COALESCE($1, fecha_cierre), fecha_vencimiento = COALESCE($2, fecha_vencimiento);',
         [updated.fecha_cierre, updated.fecha_vencimiento]
@@ -151,30 +161,32 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// Eliminar una tarjeta (protege que quede al menos 1)
+// Eliminar una tarjeta (protege que quede al menos 1 por usuario)
 router.delete('/:id', async (req, res) => {
   const client = await pool.connect();
   try {
+    const userId = req.userId || 1;
     const { id } = req.params;
     await client.query('BEGIN');
 
-    const countRes = await client.query('SELECT COUNT(*)::int AS total FROM tarjetas;');
+    const countRes = await client.query('SELECT COUNT(*)::int AS total FROM tarjetas WHERE user_id = $1;', [userId]);
     if ((countRes.rows[0]?.total || 0) <= 1) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Debe quedar al menos una tarjeta configurada' });
     }
 
-    const delRes = await client.query('DELETE FROM tarjetas WHERE id = $1 RETURNING id, es_default;', [id]);
+    const delRes = await client.query('DELETE FROM tarjetas WHERE id = $1 AND user_id = $2 RETURNING id, es_default;', [id, userId]);
     if (delRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Tarjeta no encontrada' });
     }
 
     if (delRes.rows[0].es_default) {
-      await client.query(`
-        UPDATE tarjetas SET es_default = true
-        WHERE id = (SELECT id FROM tarjetas ORDER BY id ASC LIMIT 1);
-      `);
+      await client.query(
+        `UPDATE tarjetas SET es_default = true
+         WHERE id = (SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY id ASC LIMIT 1);`,
+        [userId]
+      );
     }
 
     await client.query('COMMIT');

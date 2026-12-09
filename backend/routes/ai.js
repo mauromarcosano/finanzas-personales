@@ -80,14 +80,16 @@ router.post('/scan-resumen', async (req, res) => {
       cleanBase64 = fileBase64.split('base64,')[1];
     }
 
-    // Consultar gastos, cuotas y suscripciones existentes en la BD para conciliar
-    const gastosRes = await pool.query('SELECT id, descripcion, monto, categoria, subcategoria, fecha FROM gastos ORDER BY fecha DESC LIMIT 300');
+    const userId = req.userId || 1;
+    // Consultar gastos, cuotas y suscripciones del usuario actual para conciliar
+    const gastosRes = await pool.query('SELECT id, descripcion, monto, categoria, subcategoria, fecha FROM gastos WHERE user_id = $1 ORDER BY fecha DESC LIMIT 300', [userId]);
     const cuotasRes = await pool.query(`
       SELECT ct.id as cuota_id, ct.numero_cuota, ct.monto, ct.estado, c.descripcion, c.monto_total, c.cuotas_totales, c.monto_por_cuota
       FROM cuotas_tarjeta ct
       JOIN compras_tarjeta c ON ct.compra_id = c.id
-    `);
-    const suscripcionesRes = await pool.query('SELECT id, descripcion, monto, categoria, moneda, monto_usd FROM suscripciones');
+      WHERE c.user_id = $1
+    `, [userId]);
+    const suscripcionesRes = await pool.query('SELECT id, descripcion, monto, categoria, moneda, monto_usd FROM suscripciones WHERE user_id = $1', [userId]);
 
     const existingContext = {
       gastos_db: gastosRes.rows.map(g => ({ desc: g.descripcion, monto: parseFloat(g.monto), fecha: g.fecha })),
@@ -208,16 +210,21 @@ router.post('/import-scanned-gastos', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const userId = req.userId || 1;
     const { items, periodo, chat_id, tarjeta_id } = req.body;
-    const cid = chat_id || (USUARIOS_AUTORIZADOS[0] || 0);
+    const cid = chat_id || 0;
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'No hay ítems seleccionados para importar' });
     }
 
     let defaultTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
+    if (defaultTarjetaId) {
+      const ownCard = await client.query('SELECT id FROM tarjetas WHERE id = $1 AND user_id = $2;', [defaultTarjetaId, userId]);
+      if (ownCard.rows.length === 0) defaultTarjetaId = null;
+    }
     if (!defaultTarjetaId) {
-      const defCard = await client.query('SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1;');
+      const defCard = await client.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
       defaultTarjetaId = defCard.rows[0]?.id || null;
     }
 
@@ -234,9 +241,10 @@ router.post('/import-scanned-gastos', async (req, res) => {
       if (destino === 'suscripcion') {
         // Guardar como suscripción recurrente
         await client.query(`
-          INSERT INTO suscripciones (chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          INSERT INTO suscripciones (user_id, chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         `, [
+          userId,
           cid,
           item.descripcion || item.descripcion_resumen,
           montoIngresado,
@@ -265,10 +273,11 @@ router.post('/import-scanned-gastos', async (req, res) => {
         }
 
         const queryCompra = `
-          INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamp, $10, $11, $12) RETURNING id;
+          INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamp, $11, $12, $13) RETURNING id;
         `;
         const resCompra = await client.query(queryCompra, [
+          userId,
           cid,
           item.descripcion || item.descripcion_resumen,
           monto_total,
@@ -295,10 +304,11 @@ router.post('/import-scanned-gastos', async (req, res) => {
       } else {
         // Débito / Efectivo
         const gastoRes = await client.query(`
-          INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda, monto_usd)
-          VALUES ($1, $2, $3, $4, $5, $6, $7::timestamp, $8, $9)
+          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda, monto_usd)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamp, $9, $10)
           RETURNING *;
         `, [
+          userId,
           cid,
           montoIngresado,
           item.descripcion || item.descripcion_resumen,

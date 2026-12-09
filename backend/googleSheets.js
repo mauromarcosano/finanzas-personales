@@ -2,18 +2,14 @@ const { google } = require('googleapis');
 
 /**
  * Sincroniza un gasto en una planilla de Google Sheets.
- * Requiere en .env:
- * - GOOGLE_SHEETS_SPREADSHEET_ID
- * - GOOGLE_CLIENT_EMAIL
- * - GOOGLE_PRIVATE_KEY
+ * Soporta spreadsheetIdOverride por usuario; por defecto solo aplica al usuario #1 si existe env var.
  */
-async function appendGastoToSheets(gasto) {
-  const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
+async function appendGastoToSheets(gasto, spreadsheetIdOverride = null) {
+  const spreadsheetId = spreadsheetIdOverride || ((!gasto?.user_id || Number(gasto.user_id) === 1) ? process.env.GOOGLE_SHEETS_SPREADSHEET_ID : null);
   const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
   let privateKey = process.env.GOOGLE_PRIVATE_KEY;
 
   if (!spreadsheetId || !clientEmail || !privateKey) {
-    console.log('ℹ️ Sincronización con Google Sheets omitida: faltan configurar variables de entorno (GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_CLIENT_EMAIL, GOOGLE_PRIVATE_KEY).');
     return { success: false, reason: 'unconfigured' };
   }
 
@@ -26,11 +22,9 @@ async function appendGastoToSheets(gasto) {
     });
 
     const sheets = google.sheets({ version: 'v4', auth });
-    
-    // Rango dinámico o pestaña por defecto "Gastos"
     const sheetName = process.env.GOOGLE_SHEETS_TAB_NAME || 'Gastos';
 
-    const fechaFormateada = gasto.fecha 
+    const fechaFormateada = gasto.fecha
       ? new Date(gasto.fecha).toISOString().replace('T', ' ').substring(0, 19)
       : new Date().toISOString().replace('T', ' ').substring(0, 19);
 

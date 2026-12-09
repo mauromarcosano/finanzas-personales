@@ -21,24 +21,21 @@ const getArgentinaNowParts = () => {
   return { year: y, month: m, day: d };
 };
 
-const USUARIOS_AUTORIZADOS = (process.env.TELEGRAM_ALLOWED_USERS || '')
-  .split(',')
-  .map(id => parseInt(id.trim(), 10))
-  .filter(id => !isNaN(id));
-
 router.get('/', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const { month, year } = req.query;
+    const params = [userId];
     let query = `
       SELECT g.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
       FROM gastos g
       LEFT JOIN tarjetas t ON g.tarjeta_id = t.id
+      WHERE g.user_id = $1
     `;
-    const params = [];
 
     if (month && year) {
-      query += ` WHERE extract(month from (g.fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
-                 AND extract(year from (g.fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2`;
+      query += ` AND extract(month from (g.fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+                 AND extract(year from (g.fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3`;
       params.push(month, year);
     }
 
@@ -54,6 +51,7 @@ router.get('/', async (req, res) => {
 
 router.get('/export/csv', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const now = new Date();
     const month = parseInt(req.query.month, 10) || (now.getMonth() + 1);
     const year = parseInt(req.query.year, 10) || now.getFullYear();
@@ -61,10 +59,11 @@ router.get('/export/csv', async (req, res) => {
     const result = await pool.query(`
       SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
       FROM gastos
-      WHERE extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
-      AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+      WHERE user_id = $1
+        AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+        AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3
       ORDER BY fecha ASC;
-    `, [month, year]);
+    `, [userId, month, year]);
 
     let csv = '\uFEFFFecha;Hora;Descripción;Categoría;Subcategoría;Método de Pago;Monto;Moneda\n';
     result.rows.forEach(row => {
@@ -92,6 +91,7 @@ router.get('/export/csv', async (req, res) => {
 
 router.post('/', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const {
       monto,
       descripcion,
@@ -105,9 +105,19 @@ router.post('/', async (req, res) => {
       tarjeta_id,
       fecha_primer_vencimiento
     } = req.body;
-    const cid = chat_id || (USUARIOS_AUTORIZADOS[0] || 0);
     const m_pago = metodo_pago || 'Debito_Efectivo';
     const fechaNorm = normalizeFechaForDb(fecha);
+
+    // Resolver chat_id y google_sheet_id del usuario actual
+    let resolvedChatId = chat_id || 0;
+    let userSheetId = null;
+    try {
+      const uRes = await pool.query('SELECT telegram_chat_id, google_sheet_id FROM users WHERE id = $1;', [userId]);
+      if (uRes.rows.length > 0) {
+        if (!resolvedChatId && uRes.rows[0].telegram_chat_id) resolvedChatId = uRes.rows[0].telegram_chat_id;
+        userSheetId = uRes.rows[0].google_sheet_id || null;
+      }
+    } catch (e) {}
 
     // Si es tarjeta de crédito, lo mandamos a la bandeja de pendientes
     if (m_pago === 'Tarjeta_Credito') {
@@ -130,8 +140,12 @@ router.post('/', async (req, res) => {
       }
 
       let resolvedTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
+      if (resolvedTarjetaId) {
+        const ownCard = await pool.query('SELECT id FROM tarjetas WHERE id = $1 AND user_id = $2;', [resolvedTarjetaId, userId]);
+        if (ownCard.rows.length === 0) resolvedTarjetaId = null;
+      }
       if (!resolvedTarjetaId) {
-        const defCardRes = await pool.query('SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1;');
+        const defCardRes = await pool.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
         resolvedTarjetaId = defCardRes.rows[0]?.id || null;
       }
 
@@ -139,16 +153,16 @@ router.post('/', async (req, res) => {
       let paramsCompra;
       if (fechaNorm) {
         queryCompra = `
-          INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ($9::timestamptz AT TIME ZONE 'UTC'), $10) RETURNING id;
+          INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ($10::timestamptz AT TIME ZONE 'UTC'), $11) RETURNING id;
         `;
-        paramsCompra = [cid, descripcion, monto_total, c, monto_por_cuota, categoria || 'Otros', subcategoria || 'Otros', cuotaActualParsed, fechaNorm, resolvedTarjetaId];
+        paramsCompra = [userId, resolvedChatId, descripcion, monto_total, c, monto_por_cuota, categoria || 'Otros', subcategoria || 'Otros', cuotaActualParsed, fechaNorm, resolvedTarjetaId];
       } else {
         queryCompra = `
-          INSERT INTO compras_tarjeta (chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id;
+          INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, tarjeta_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id;
         `;
-        paramsCompra = [cid, descripcion, monto_total, c, monto_por_cuota, categoria || 'Otros', subcategoria || 'Otros', cuotaActualParsed, resolvedTarjetaId];
+        paramsCompra = [userId, resolvedChatId, descripcion, monto_total, c, monto_por_cuota, categoria || 'Otros', subcategoria || 'Otros', cuotaActualParsed, resolvedTarjetaId];
       }
       const resultCompra = await pool.query(queryCompra, paramsCompra);
       const compraId = resultCompra.rows[0].id;
@@ -175,25 +189,24 @@ router.post('/', async (req, res) => {
     let params;
     if (fechaNorm) {
       query = `
-        INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, $6, ($7::timestamptz AT TIME ZONE 'UTC'), $8)
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::timestamptz AT TIME ZONE 'UTC'), $9)
         RETURNING *;
       `;
-      params = [cid, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fechaNorm, parsedTarjetaId];
+      params = [userId, resolvedChatId, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fechaNorm, parsedTarjetaId];
     } else {
       query = `
-        INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING *;
       `;
-      params = [cid, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, parsedTarjetaId];
+      params = [userId, resolvedChatId, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, parsedTarjetaId];
     }
     const result = await pool.query(query, params);
     const nuevoGasto = result.rows[0];
 
-    // Sincronización automática con Google Sheets
-    appendGastoToSheets(nuevoGasto);
-    if (onGastoCreatedFn) onGastoCreatedFn(nuevoGasto.categoria);
+    appendGastoToSheets(nuevoGasto, userSheetId);
+    if (onGastoCreatedFn) onGastoCreatedFn(userId, nuevoGasto.categoria);
 
     res.status(201).json(nuevoGasto);
   } catch (err) {
@@ -202,9 +215,10 @@ router.post('/', async (req, res) => {
   }
 });
 
-// GET /api/gastos/stats/monthly -> Evolución últimos N meses + comparativa + proyección de cierre
+// GET /api/gastos/stats/monthly -> Evolución últimos N meses por usuario
 router.get('/stats/monthly', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const arNow = getArgentinaNowParts();
     const targetMonth = Math.min(12, Math.max(1, parseInt(req.query.month, 10) || arNow.month));
     const targetYear = parseInt(req.query.year, 10) || arNow.year;
@@ -234,11 +248,12 @@ router.get('/stats/monthly', async (req, res) => {
         COALESCE(SUM(CASE WHEN metodo_pago != 'Tarjeta_Credito' THEN monto ELSE 0 END), 0)::float AS total_debito,
         COUNT(*)::int AS count
       FROM gastos
-      WHERE fecha >= ($1::timestamptz AT TIME ZONE 'UTC')
-        AND fecha < ($2::timestamptz AT TIME ZONE 'UTC')
+      WHERE user_id = $1
+        AND fecha >= ($2::timestamptz AT TIME ZONE 'UTC')
+        AND fecha < ($3::timestamptz AT TIME ZONE 'UTC')
       GROUP BY 1, 2
       ORDER BY 1 ASC, 2 ASC;
-    `, [startUtc, endUtc]);
+    `, [userId, startUtc, endUtc]);
 
     const rowMap = new Map();
     for (const r of result.rows) {
@@ -293,6 +308,7 @@ router.get('/stats/monthly', async (req, res) => {
 
 router.put('/:id', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const { id } = req.params;
     const { monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id } = req.body;
     const m_pago = metodo_pago || 'Debito_Efectivo';
@@ -306,27 +322,27 @@ router.put('/:id', async (req, res) => {
         WITH updated AS (
           UPDATE gastos
           SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, fecha = ($6::timestamptz AT TIME ZONE 'UTC'), tarjeta_id = $7
-          WHERE id = $8
+          WHERE id = $8 AND user_id = $9
           RETURNING *
         )
         SELECT u.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
         FROM updated u
         LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;
       `;
-      params = [monto, descripcion, categoria, subcategoria, m_pago, fechaNorm, parsedTarjetaId, id];
+      params = [monto, descripcion, categoria, subcategoria, m_pago, fechaNorm, parsedTarjetaId, id, userId];
     } else {
       query = `
         WITH updated AS (
           UPDATE gastos
           SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, tarjeta_id = $6
-          WHERE id = $7
+          WHERE id = $7 AND user_id = $8
           RETURNING *
         )
         SELECT u.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
         FROM updated u
         LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;
       `;
-      params = [monto, descripcion, categoria, subcategoria, m_pago, parsedTarjetaId, id];
+      params = [monto, descripcion, categoria, subcategoria, m_pago, parsedTarjetaId, id, userId];
     }
 
     const result = await pool.query(query, params);
@@ -342,8 +358,9 @@ router.put('/:id', async (req, res) => {
 
 router.delete('/:id', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const { id } = req.params;
-    const result = await pool.query('DELETE FROM gastos WHERE id = $1 RETURNING *', [id]);
+    const result = await pool.query('DELETE FROM gastos WHERE id = $1 AND user_id = $2 RETURNING *', [id, userId]);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Gasto no encontrado' });
     }

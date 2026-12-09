@@ -6,6 +6,7 @@ const { addMonthsToYmd, normalizeFechaForDb } = require('../utils/date.utils');
 
 router.get('/', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const query = `
       SELECT ct.id as cuota_id, ct.numero_cuota, ct.monto, ct.estado, ct.gasto_id,
              TO_CHAR(ct.fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento,
@@ -21,9 +22,10 @@ router.get('/', async (req, res) => {
       FROM cuotas_tarjeta ct
       JOIN compras_tarjeta c ON ct.compra_id = c.id
       LEFT JOIN tarjetas t ON c.tarjeta_id = t.id
+      WHERE c.user_id = $1
       ORDER BY c.fecha_compra DESC, ct.numero_cuota ASC;
     `;
-    const result = await pool.query(query);
+    const result = await pool.query(query, [userId]);
     res.json(result.rows);
   } catch (err) {
     console.error(err);
@@ -33,15 +35,16 @@ router.get('/', async (req, res) => {
 
 router.post('/:id/pagar', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const cuotaId = req.params.id;
 
     const checkQuery = `
       SELECT ct.id, ct.monto, ct.estado, ct.numero_cuota, c.descripcion, c.categoria, c.subcategoria, c.chat_id, c.cuotas_totales, c.tarjeta_id
       FROM cuotas_tarjeta ct
       JOIN compras_tarjeta c ON ct.compra_id = c.id
-      WHERE ct.id = $1
+      WHERE ct.id = $1 AND c.user_id = $2
     `;
-    const checkRes = await pool.query(checkQuery, [cuotaId]);
+    const checkRes = await pool.query(checkQuery, [cuotaId, userId]);
 
     if (checkRes.rows.length === 0) {
       return res.status(404).json({ error: 'Cuota no encontrada' });
@@ -55,12 +58,13 @@ router.post('/:id/pagar', async (req, res) => {
     const desc = `${cuota.descripcion} (Cuota ${cuota.numero_cuota}/${cuota.cuotas_totales})`;
 
     const gastoQuery = `
-      INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
-      VALUES ($1, $2, $3, $4, $5, 'Tarjeta_Credito', $6)
-      RETURNING id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
+      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
+      VALUES ($1, $2, $3, $4, $5, $6, 'Tarjeta_Credito', $7)
+      RETURNING id, user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
     `;
     const gastoRes = await pool.query(gastoQuery, [
-      cuota.chat_id,
+      userId,
+      cuota.chat_id || 0,
       cuota.monto,
       desc,
       cuota.categoria,
@@ -83,17 +87,22 @@ router.post('/:id/pagar', async (req, res) => {
   }
 });
 
-// Cambiar estado de una cuota individual ('Pagada' <-> 'Pendiente') para corregir discrepancias
+// Cambiar estado de una cuota individual ('Pagada' <-> 'Pendiente') verificando dueño
 router.patch('/:id/estado', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const { id } = req.params;
     const { estado } = req.body || {};
     if (estado !== 'Pagada' && estado !== 'Pendiente') {
       return res.status(400).json({ error: 'Estado inválido (usar Pagada o Pendiente)' });
     }
     const updRes = await pool.query(
-      `UPDATE cuotas_tarjeta SET estado = $1 WHERE id = $2 RETURNING id, compra_id, numero_cuota, monto, estado, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento;`,
-      [estado, id]
+      `UPDATE cuotas_tarjeta ct
+       SET estado = $1
+       FROM compras_tarjeta c
+       WHERE ct.compra_id = c.id AND ct.id = $2 AND c.user_id = $3
+       RETURNING ct.id, ct.compra_id, ct.numero_cuota, ct.monto, ct.estado, TO_CHAR(ct.fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento;`,
+      [estado, id, userId]
     );
     if (updRes.rows.length === 0) {
       return res.status(404).json({ error: 'Cuota no encontrada' });
@@ -105,10 +114,11 @@ router.patch('/:id/estado', async (req, res) => {
   }
 });
 
-// Editor completo de compra en cuotas (backwards-compatible con { descripcion, monto })
+// Editor completo de compra en cuotas aislado por user_id
 router.put('/:id', async (req, res) => {
   const client = await pool.connect();
   try {
+    const userId = req.userId || 1;
     await client.query('BEGIN');
     const { id } = req.params;
     const {
@@ -125,11 +135,17 @@ router.put('/:id', async (req, res) => {
     } = req.body || {};
 
     let compraId = null;
-    const cuotaLookup = await client.query('SELECT compra_id FROM cuotas_tarjeta WHERE id = $1', [id]);
+    const cuotaLookup = await client.query(
+      `SELECT ct.compra_id
+       FROM cuotas_tarjeta ct
+       JOIN compras_tarjeta c ON ct.compra_id = c.id
+       WHERE ct.id = $1 AND c.user_id = $2;`,
+      [id, userId]
+    );
     if (cuotaLookup.rows.length > 0) {
       compraId = cuotaLookup.rows[0].compra_id;
     } else {
-      const compraLookup = await client.query('SELECT id FROM compras_tarjeta WHERE id = $1', [id]);
+      const compraLookup = await client.query('SELECT id FROM compras_tarjeta WHERE id = $1 AND user_id = $2;', [id, userId]);
       if (compraLookup.rows.length > 0) {
         compraId = compraLookup.rows[0].id;
       }
@@ -140,7 +156,7 @@ router.put('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Compra/Cuota no encontrada' });
     }
 
-    const existingCompraRes = await client.query('SELECT * FROM compras_tarjeta WHERE id = $1', [compraId]);
+    const existingCompraRes = await client.query('SELECT * FROM compras_tarjeta WHERE id = $1 AND user_id = $2;', [compraId, userId]);
     const existing = existingCompraRes.rows[0];
 
     const nextDesc = typeof descripcion === 'string' && descripcion.trim() ? descripcion.trim() : existing.descripcion;
@@ -165,9 +181,14 @@ router.put('/:id', async (req, res) => {
 
     const nextCategoria = categoria !== undefined ? (categoria || 'Otros') : existing.categoria;
     const nextSubcategoria = subcategoria !== undefined ? (subcategoria || 'Otros') : existing.subcategoria;
-    const nextTarjetaId = tarjeta_id !== undefined
+    let nextTarjetaId = tarjeta_id !== undefined
       ? (tarjeta_id === '' || tarjeta_id === null ? null : parseInt(tarjeta_id, 10))
       : existing.tarjeta_id;
+    if (nextTarjetaId) {
+      const ownCard = await client.query('SELECT id FROM tarjetas WHERE id = $1 AND user_id = $2;', [nextTarjetaId, userId]);
+      if (ownCard.rows.length === 0) nextTarjetaId = existing.tarjeta_id;
+    }
+
     const nextFechaCompra = fecha_compra ? normalizeFechaForDb(fecha_compra) : null;
 
     if (nextFechaCompra) {
@@ -176,7 +197,7 @@ router.put('/:id', async (req, res) => {
          SET descripcion = $1, monto_total = $2, cuotas_totales = $3, monto_por_cuota = $4,
              categoria = $5, subcategoria = $6, cuota_inicial = $7,
              fecha_compra = ($8::timestamptz AT TIME ZONE 'UTC'), tarjeta_id = $9
-         WHERE id = $10;`,
+         WHERE id = $10 AND user_id = $11;`,
         [
           nextDesc,
           nextMontoTotal,
@@ -187,7 +208,8 @@ router.put('/:id', async (req, res) => {
           nextCuotaInicial,
           nextFechaCompra,
           nextTarjetaId,
-          compraId
+          compraId,
+          userId
         ]
       );
     } else {
@@ -195,7 +217,7 @@ router.put('/:id', async (req, res) => {
         `UPDATE compras_tarjeta
          SET descripcion = $1, monto_total = $2, cuotas_totales = $3, monto_por_cuota = $4,
              categoria = $5, subcategoria = $6, cuota_inicial = $7, tarjeta_id = $8
-         WHERE id = $9;`,
+         WHERE id = $9 AND user_id = $10;`,
         [
           nextDesc,
           nextMontoTotal,
@@ -205,12 +227,12 @@ router.put('/:id', async (req, res) => {
           nextSubcategoria,
           nextCuotaInicial,
           nextTarjetaId,
-          compraId
+          compraId,
+          userId
         ]
       );
     }
 
-    // Reconciliar filas de cuotas_tarjeta para esta compra
     const existingCuotasRes = await client.query(
       `SELECT id, numero_cuota, estado, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento
        FROM cuotas_tarjeta WHERE compra_id = $1 ORDER BY numero_cuota ASC;`,
@@ -261,8 +283,9 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// Liquidar todo el resumen (global o filtrado por tarjeta_id)
+// Liquidar resumen del usuario actual (global de sus tarjetas o filtrado por tarjeta_id)
 router.post('/liquidar_mes', async (req, res) => {
+  const userId = req.userId || 1;
   const { cuotasIds, tarjeta_id } = req.body || {};
   const scopedTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
   const client = await pool.connect();
@@ -276,31 +299,31 @@ router.post('/liquidar_mes', async (req, res) => {
                c.id as compra_id, c.descripcion, c.categoria, c.subcategoria, c.chat_id, c.cuotas_totales, c.tarjeta_id
         FROM cuotas_tarjeta ct
         JOIN compras_tarjeta c ON ct.compra_id = c.id
-        WHERE ct.id = ANY($1::int[]) AND ct.estado = 'Pendiente'
-      `, [cuotasIds]);
+        WHERE ct.id = ANY($1::int[]) AND ct.estado = 'Pendiente' AND c.user_id = $2
+      `, [cuotasIds, userId]);
     } else if (scopedTarjetaId) {
       cuotasRes = await client.query(`
         SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.estado, ct.numero_cuota, ct.fecha_vencimiento,
                c.id as compra_id, c.descripcion, c.categoria, c.subcategoria, c.chat_id, c.cuotas_totales, c.tarjeta_id
         FROM cuotas_tarjeta ct
         JOIN compras_tarjeta c ON ct.compra_id = c.id
-        WHERE ct.estado = 'Pendiente' AND c.tarjeta_id = $1
+        WHERE ct.estado = 'Pendiente' AND c.user_id = $1 AND c.tarjeta_id = $2
         ORDER BY c.id, ct.numero_cuota ASC
-      `, [scopedTarjetaId]);
+      `, [userId, scopedTarjetaId]);
     } else {
       cuotasRes = await client.query(`
         SELECT DISTINCT ON (c.id) ct.id, ct.monto, ct.estado, ct.numero_cuota, ct.fecha_vencimiento,
                c.id as compra_id, c.descripcion, c.categoria, c.subcategoria, c.chat_id, c.cuotas_totales, c.tarjeta_id
         FROM cuotas_tarjeta ct
         JOIN compras_tarjeta c ON ct.compra_id = c.id
-        WHERE ct.estado = 'Pendiente'
+        WHERE ct.estado = 'Pendiente' AND c.user_id = $1
         ORDER BY c.id, ct.numero_cuota ASC
-      `);
+      `, [userId]);
     }
 
     const suscripcionesRes = scopedTarjetaId
-      ? await client.query('SELECT * FROM suscripciones WHERE tarjeta_id = $1', [scopedTarjetaId])
-      : await client.query('SELECT * FROM suscripciones');
+      ? await client.query('SELECT * FROM suscripciones WHERE user_id = $1 AND tarjeta_id = $2', [userId, scopedTarjetaId])
+      : await client.query('SELECT * FROM suscripciones WHERE user_id = $1', [userId]);
 
     const gastosGenerados = [];
     const affectedTarjetaIds = new Set();
@@ -310,10 +333,10 @@ router.post('/liquidar_mes', async (req, res) => {
       if (cuota.tarjeta_id) affectedTarjetaIds.add(cuota.tarjeta_id);
       const desc = cuota.cuotas_totales > 1 ? `${cuota.descripcion} (Cuota ${cuota.numero_cuota}/${cuota.cuotas_totales})` : cuota.descripcion;
       const gastoRes = await client.query(`
-        INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, 'Tarjeta_Credito', $6)
-        RETURNING id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
-      `, [cuota.chat_id, cuota.monto, desc, cuota.categoria, cuota.subcategoria, cuota.tarjeta_id || null]);
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
+        VALUES ($1, $2, $3, $4, $5, $6, 'Tarjeta_Credito', $7)
+        RETURNING id, user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
+      `, [userId, cuota.chat_id || 0, cuota.monto, desc, cuota.categoria, cuota.subcategoria, cuota.tarjeta_id || null]);
 
       const nuevoGasto = gastoRes.rows[0];
       gastosGenerados.push(nuevoGasto);
@@ -340,48 +363,36 @@ router.post('/liquidar_mes', async (req, res) => {
     for (const sub of suscripcionesRes.rows) {
       if (sub.tarjeta_id) affectedTarjetaIds.add(sub.tarjeta_id);
       const gastoRes = await client.query(`
-        INSERT INTO gastos (chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, 'Tarjeta_Credito', $6)
-        RETURNING id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
-      `, [sub.chat_id, sub.monto, sub.descripcion, sub.categoria, sub.subcategoria, sub.tarjeta_id || null]);
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
+        VALUES ($1, $2, $3, $4, $5, $6, 'Tarjeta_Credito', $7)
+        RETURNING id, user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, fecha;
+      `, [userId, sub.chat_id || 0, sub.monto, sub.descripcion, sub.categoria, sub.subcategoria, sub.tarjeta_id || null]);
 
       gastosGenerados.push(gastoRes.rows[0]);
     }
 
-    // Avanzar fechas de cierre/vencimiento en tarjetas afectadas
     if (affectedTarjetaIds.size > 0) {
       const idsArr = Array.from(affectedTarjetaIds);
       const tRes = await client.query(
         `SELECT id, es_default, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento
-         FROM tarjetas WHERE id = ANY($1::int[]);`,
-        [idsArr]
+         FROM tarjetas WHERE id = ANY($1::int[]) AND user_id = $2;`,
+        [idsArr, userId]
       );
       for (const card of tRes.rows) {
         if (card.fecha_cierre) {
           const newCierre = addMonthsToYmd(card.fecha_cierre, 1);
           const newVenc = card.fecha_vencimiento ? addMonthsToYmd(card.fecha_vencimiento, 1) : null;
           await client.query(
-            'UPDATE tarjetas SET fecha_cierre = $1, fecha_vencimiento = $2 WHERE id = $3;',
-            [newCierre, newVenc, card.id]
+            'UPDATE tarjetas SET fecha_cierre = $1, fecha_vencimiento = $2 WHERE id = $3 AND user_id = $4;',
+            [newCierre, newVenc, card.id, userId]
           );
-          if (card.es_default) {
+          if (card.es_default && userId === 1) {
             await client.query(
               'UPDATE tarjeta_config SET fecha_cierre = $1, fecha_vencimiento = $2;',
               [newCierre, newVenc]
             );
           }
         }
-      }
-    } else if (!scopedTarjetaId) {
-      const configRes = await client.query(
-        "SELECT TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento FROM tarjeta_config LIMIT 1;"
-      );
-      if (configRes.rows.length > 0 && configRes.rows[0].fecha_cierre) {
-        const newCierre = addMonthsToYmd(configRes.rows[0].fecha_cierre, 1);
-        const newVenc = configRes.rows[0].fecha_vencimiento
-          ? addMonthsToYmd(configRes.rows[0].fecha_vencimiento, 1)
-          : null;
-        await client.query('UPDATE tarjeta_config SET fecha_cierre = $1, fecha_vencimiento = $2;', [newCierre, newVenc]);
       }
     }
 
@@ -401,21 +412,36 @@ router.post('/liquidar_mes', async (req, res) => {
   }
 });
 
-// Eliminar compra de tarjeta (y todas sus cuotas) por cuota_id
+// Eliminar compra de tarjeta (y todas sus cuotas) verificando dueño
 router.delete('/:id', async (req, res) => {
   const client = await pool.connect();
   try {
+    const userId = req.userId || 1;
     await client.query('BEGIN');
     const { id } = req.params;
 
-    const cuotaRes = await client.query('SELECT compra_id FROM cuotas_tarjeta WHERE id = $1', [id]);
-    let compraId = id;
+    let compraId = null;
+    const cuotaRes = await client.query(
+      `SELECT ct.compra_id
+       FROM cuotas_tarjeta ct
+       JOIN compras_tarjeta c ON ct.compra_id = c.id
+       WHERE ct.id = $1 AND c.user_id = $2`,
+      [id, userId]
+    );
     if (cuotaRes.rows.length > 0) {
       compraId = cuotaRes.rows[0].compra_id;
+    } else {
+      const compRes = await client.query('SELECT id FROM compras_tarjeta WHERE id = $1 AND user_id = $2', [id, userId]);
+      if (compRes.rows.length > 0) compraId = compRes.rows[0].id;
+    }
+
+    if (!compraId) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Compra de tarjeta no encontrada' });
     }
 
     await client.query('DELETE FROM cuotas_tarjeta WHERE compra_id = $1', [compraId]);
-    await client.query('DELETE FROM compras_tarjeta WHERE id = $1', [compraId]);
+    await client.query('DELETE FROM compras_tarjeta WHERE id = $1 AND user_id = $2', [compraId, userId]);
 
     await client.query('COMMIT');
     res.json({ success: true, message: 'Compra de tarjeta eliminada exitosamente' });

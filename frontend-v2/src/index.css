@@ -20,6 +20,116 @@
   --border-hover: rgba(255, 255, 255, 0.14);
 }
 
+[data-theme="rose-pastel"] {
+  --bg-dark: #FFF7F9;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #FFF0F5;
+  --bg-elevated: #FDF1F5;
+  --bg-elevated-hover: #FCE4EC;
+
+  --primary: #DB5A8E;
+  --accent: #C084FC;
+  --warning: #D97706;
+  --danger: #E11D48;
+  --success: #16A34A;
+
+  --text-main: #2D1B26;
+  --text-secondary: #6E4C5E;
+  --text-muted: #9D7A8C;
+
+  --border-color: rgba(219, 90, 142, 0.18);
+  --border-subtle: rgba(219, 90, 142, 0.11);
+  --border-hover: rgba(219, 90, 142, 0.34);
+}
+
+[data-theme="rose-pastel"] body {
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+}
+
+[data-theme="rose-pastel"] button.primary {
+  background: #DB5A8E;
+  color: #FFFFFF;
+  border-color: #DB5A8E;
+}
+
+[data-theme="rose-pastel"] button.primary:hover:not(:disabled) {
+  background: #C4487B;
+  border-color: #C4487B;
+}
+
+[data-theme="rose-pastel"] button.secondary,
+[data-theme="rose-pastel"] .config-new-cat-btn {
+  color: var(--text-main);
+}
+
+[data-theme="rose-pastel"] button.ghost:hover:not(:disabled),
+[data-theme="rose-pastel"] button.icon-btn:hover:not(:disabled),
+[data-theme="rose-pastel"] .config-cat-item:hover {
+  background: rgba(219, 90, 142, 0.08);
+}
+
+[data-theme="rose-pastel"] .config-cat-item.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-hover);
+}
+
+[data-theme="rose-pastel"] .expense-row:hover {
+  background: rgba(219, 90, 142, 0.04);
+}
+
+[data-theme="rose-pastel"] .modal-overlay {
+  background: rgba(45, 27, 38, 0.35);
+}
+
+[data-theme="rose-pastel"] .form-group select option,
+[data-theme="rose-pastel"] .filter-select option {
+  background: #FFFFFF;
+  color: #2D1B26;
+}
+
+[data-theme="rose-pastel"] .form-group input:focus,
+[data-theme="rose-pastel"] .form-group select:focus,
+[data-theme="rose-pastel"] .config-sidebar-search input:focus {
+  border-color: rgba(219, 90, 142, 0.55);
+}
+
+[data-theme="rose-pastel"] .card-pill.active {
+  background: rgba(219, 90, 142, 0.14);
+  border-color: rgba(219, 90, 142, 0.55);
+  color: var(--text-main);
+}
+
+[data-theme="rose-pastel"] .card-pill.active .card-pill-amount {
+  color: #9D174D;
+}
+
+[data-theme="rose-pastel"] .cuota-chip.paid {
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(22, 163, 74, 0.25);
+  color: #15803D;
+}
+
+[data-theme="rose-pastel"] .cuota-chip.current-month {
+  border-color: rgba(219, 90, 142, 0.55);
+  background: rgba(219, 90, 142, 0.14);
+  color: #9D174D;
+}
+
+[data-theme="rose-pastel"] .ai-narrative-box p {
+  color: var(--text-main);
+}
+
+[data-theme="rose-pastel"] .ai-highlight-item {
+  background: rgba(219, 90, 142, 0.04);
+}
+
+[data-theme="rose-pastel"] .user-header-pill {
+  background: rgba(219, 90, 142, 0.1);
+  border-color: rgba(219, 90, 142, 0.25);
+  color: #9D174D;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -1421,4 +1531,56 @@ button.icon-btn.compact {
   border-color: rgba(94, 106, 210, 0.65);
   background: rgba(94, 106, 210, 0.16);
   color: #E0E7FF;
+}
+
+.user-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.theme-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.65rem;
+}
+
+.theme-choice-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.theme-choice-card.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.theme-swatch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.theme-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.3);
 }

@@ -2,14 +2,16 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db');
 
-// GET /api/presupuestos
+// GET /api/presupuestos -> presupuestos del usuario
 router.get('/', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const result = await pool.query(`
       SELECT categoria, monto_limite::float AS monto_limite, alerta_80_mes, alerta_100_mes
       FROM presupuestos
+      WHERE user_id = $1
       ORDER BY categoria ASC;
-    `);
+    `, [userId]);
     res.json(result.rows);
   } catch (err) {
     console.error('Error obteniendo presupuestos:', err);
@@ -19,6 +21,7 @@ router.get('/', async (req, res) => {
 
 // PUT /api/presupuestos (soporta lote { presupuestos: [...] } o único { categoria, monto_limite })
 router.put('/', async (req, res) => {
+  const userId = req.userId || 1;
   const body = req.body || {};
   const list = Array.isArray(body.presupuestos)
     ? body.presupuestos
@@ -37,26 +40,27 @@ router.put('/', async (req, res) => {
       const limit = parseFloat(item.monto_limite);
       if (Number.isFinite(limit) && limit > 0) {
         await client.query(
-          `INSERT INTO presupuestos (categoria, monto_limite, updated_at)
-           VALUES ($1, $2, CURRENT_TIMESTAMP)
-           ON CONFLICT (categoria) DO UPDATE
+          `INSERT INTO presupuestos (user_id, categoria, monto_limite, updated_at)
+           VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+           ON CONFLICT (user_id, categoria) DO UPDATE
            SET monto_limite = EXCLUDED.monto_limite,
                updated_at = CURRENT_TIMESTAMP;`,
-          [cat, limit]
+          [userId, cat, limit]
         );
       } else {
-        await client.query('DELETE FROM presupuestos WHERE categoria = $1;', [cat]);
+        await client.query('DELETE FROM presupuestos WHERE user_id = $1 AND categoria = $2;', [userId, cat]);
       }
     }
     const finalRes = await client.query(`
       SELECT categoria, monto_limite::float AS monto_limite, alerta_80_mes, alerta_100_mes
       FROM presupuestos
+      WHERE user_id = $1
       ORDER BY categoria ASC;
-    `);
+    `, [userId]);
     await client.query('COMMIT');
     res.json({ success: true, presupuestos: finalRes.rows });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error guardando presupuestos:', err);
     res.status(500).json({ error: 'Error al guardar presupuestos' });
   } finally {
@@ -67,8 +71,9 @@ router.put('/', async (req, res) => {
 // DELETE /api/presupuestos/:categoria
 router.delete('/:categoria', async (req, res) => {
   try {
+    const userId = req.userId || 1;
     const { categoria } = req.params;
-    await pool.query('DELETE FROM presupuestos WHERE categoria = $1;', [categoria]);
+    await pool.query('DELETE FROM presupuestos WHERE user_id = $1 AND categoria = $2;', [userId, categoria]);
     res.json({ success: true });
   } catch (err) {
     console.error('Error eliminando presupuesto:', err);
@@ -91,18 +96,18 @@ const getArgentinaYearMonth = () => {
 };
 
 /**
- * Checks global and category budgets for the current Argentina month and sends
- * one-time 80% / 100% Telegram warnings when thresholds are crossed.
+ * Checks global and category budgets for the current Argentina month (scoped to userId)
+ * and sends one-time 80% / 100% Telegram warnings when thresholds are crossed.
  */
-const checkAndNotifyBudgets = async ({ pool: dbPool, bot, chatIds, categoria, getCategoryEmoji }) => {
+const checkAndNotifyBudgets = async ({ pool: dbPool, bot, chatIds, userId = 1, categoria, getCategoryEmoji }) => {
   if (!dbPool || !bot || !Array.isArray(chatIds) || chatIds.length === 0) return;
 
   const targetCat = categoria || 'Otros';
   const budgetsRes = await dbPool.query(
     `SELECT categoria, monto_limite::float AS monto_limite, alerta_80_mes, alerta_100_mes
      FROM presupuestos
-     WHERE categoria = $1 OR categoria = '__GLOBAL__';`,
-    [targetCat]
+     WHERE user_id = $1 AND (categoria = $2 OR categoria = '__GLOBAL__');`,
+    [userId, targetCat]
   );
 
   if (budgetsRes.rows.length === 0) return;
@@ -114,14 +119,16 @@ const checkAndNotifyBudgets = async ({ pool: dbPool, bot, chatIds, categoria, ge
     const spentQuery = isGlobal
       ? `SELECT COALESCE(SUM(monto), 0)::float AS total
          FROM gastos
-         WHERE extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
-           AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2;`
+         WHERE user_id = $1
+           AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+           AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3;`
       : `SELECT COALESCE(SUM(monto), 0)::float AS total
          FROM gastos
-         WHERE extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $1
-           AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
-           AND categoria = $3;`;
-    const spentParams = isGlobal ? [year, month] : [year, month, row.categoria];
+         WHERE user_id = $1
+           AND extract(year from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
+           AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $3
+           AND categoria = $4;`;
+    const spentParams = isGlobal ? [userId, year, month] : [userId, year, month, row.categoria];
     const spentRes = await dbPool.query(spentQuery, spentParams);
     const spent = parseFloat(spentRes.rows[0]?.total || 0);
     const limit = parseFloat(row.monto_limite || 0);
@@ -134,14 +141,14 @@ const checkAndNotifyBudgets = async ({ pool: dbPool, bot, chatIds, categoria, ge
     let alertTitle = null;
     if (pct >= 100 && row.alerta_100_mes !== monthKey) {
       await dbPool.query(
-        'UPDATE presupuestos SET alerta_100_mes = $1, alerta_80_mes = $1 WHERE categoria = $2;',
-        [monthKey, row.categoria]
+        'UPDATE presupuestos SET alerta_100_mes = $1, alerta_80_mes = $1 WHERE user_id = $2 AND categoria = $3;',
+        [monthKey, userId, row.categoria]
       );
       alertTitle = `🚨 <b>Presupuesto superado (${Math.round(pct)}%)</b>`;
     } else if (pct >= 80 && pct < 100 && row.alerta_80_mes !== monthKey && row.alerta_100_mes !== monthKey) {
       await dbPool.query(
-        'UPDATE presupuestos SET alerta_80_mes = $1 WHERE categoria = $2;',
-        [monthKey, row.categoria]
+        'UPDATE presupuestos SET alerta_80_mes = $1 WHERE user_id = $2 AND categoria = $3;',
+        [monthKey, userId, row.categoria]
       );
       alertTitle = `⚠️ <b>Alerta de presupuesto (${Math.round(pct)}%)</b>`;
     }
