@@ -181,6 +181,12 @@
   padding: 0;
 }
 
+html {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  overflow-x: hidden;
+}
+
 body {
   background-color: var(--bg-dark);
   color: var(--text-main);
@@ -188,6 +194,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100vh;
+  touch-action: manipulation;
+  overflow-x: hidden;
 }
 
 .tabular-nums {
@@ -1413,6 +1421,12 @@ button.icon-btn.compact {
    Responsive Mobile Adjustments (< 768px · Native iOS Feel)
    ======================================================== */
 @media (max-width: 768px) {
+  input:not([type="radio"]):not([type="checkbox"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
   .desktop-only {
     display: none !important;
   }
