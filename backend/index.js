@@ -641,15 +641,39 @@ OUTPUT ESPERADO: JSON puro sin markdown, sin \`\`\`, con formato:
 
   return genAI.getGenerativeModel({
     model: modelName,
-    systemInstruction
+    systemInstruction,
+    generationConfig: {
+      responseMimeType: 'application/json'
+    }
   });
 };
 
 const MODEL_CANDIDATES = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash'
+  'gemini-flash-latest'
 ];
+
+const parseGeminiJson = (rawText) => {
+  if (!rawText || typeof rawText !== 'string') {
+    throw new Error('Respuesta vacía de Gemini');
+  }
+  const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    const startObj = cleaned.indexOf('{');
+    const endObj = cleaned.lastIndexOf('}');
+    const startArr = cleaned.indexOf('[');
+    const endArr = cleaned.lastIndexOf(']');
+    if (startArr !== -1 && endArr > startArr && (startObj === -1 || startArr < startObj)) {
+      return JSON.parse(cleaned.slice(startArr, endArr + 1));
+    }
+    if (startObj !== -1 && endObj > startObj) {
+      return JSON.parse(cleaned.slice(startObj, endObj + 1));
+    }
+    throw err;
+  }
+};
 
 // Parser local de respaldo de máxima velocidad y resiliencia ante límites de cuota
 const fallbackLocalParse = (rawText) => {
@@ -906,18 +930,21 @@ const enviarCSVGastosPorTelegram = async (userId, chatId, mes, anio) => {
   );
 };
 
-// Helper para descargar archivos de Telegram (voz, fotos) como base64
+// Helper para descargar archivos de Telegram (voz, fotos, PDF) como base64
 const downloadTelegramFileBase64 = async (fileId) => {
   const fileLink = await bot.getFileLink(fileId);
   const fetchFn = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default;
   const response = await fetchFn(fileLink);
+  if (!response.ok) {
+    throw new Error(`Error descargando archivo de Telegram: HTTP ${response.status}`);
+  }
   const arrayBuffer = await response.arrayBuffer();
   return Buffer.from(arrayBuffer).toString('base64');
 };
 const downloadTelegramVoiceBase64 = downloadTelegramFileBase64;
 
 // Categoriza y limpia la descripción cuando el usuario aclara de qué fue un gasto o transferencia
-const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null, userId = 1) => {
+const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null, userId = 1, voiceMimeType = 'audio/ogg') => {
   const prompt = `El usuario está aclarando o editando un gasto ya registrado en su base de datos.
 Gasto actual: "${gastoActual.descripcion}" por $${parseFloat(gastoActual.monto || 0)}.
 Aclaración del usuario: ${textoUsuario ? `"${textoUsuario}"` : '(ver audio adjunto)'}.
@@ -935,12 +962,10 @@ Formato exacto:
     try {
       const model = await getGeminiModel(modelName, userId);
       const input = voiceBase64
-        ? [{ inlineData: { mimeType: 'audio/ogg', data: voiceBase64 } }, { text: prompt }]
+        ? [{ inlineData: { mimeType: voiceMimeType || 'audio/ogg', data: voiceBase64 } }, { text: prompt }]
         : prompt;
       const result = await model.generateContent(input);
-      let jsonText = result.response.text();
-      jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(jsonText);
+      const parsed = parseGeminiJson(result.response.text());
       if (parsed && parsed.descripcion && parsed.categoria) {
         return {
           descripcion: String(parsed.descripcion).trim(),
@@ -988,7 +1013,7 @@ const actualizarTarjetaOriginalTelegram = async (chatId, sourceMessageId, gastoA
   }).catch(() => {});
 };
 
-const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario, voiceBase64, sourceMessageId) => {
+const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario, voiceBase64, sourceMessageId, voiceMimeType = 'audio/ogg') => {
   const existingRes = await pool.query('SELECT * FROM gastos WHERE id = $1 AND user_id = $2;', [gastoId, userId]);
   if (existingRes.rows.length === 0) {
     await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);
@@ -998,7 +1023,7 @@ const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario
   const gastoActual = existingRes.rows[0];
   bot.sendChatAction(chatId, 'typing');
 
-  const categorizado = await categorizarDetalleConIA(textoUsuario, gastoActual, voiceBase64, userId);
+  const categorizado = await categorizarDetalleConIA(textoUsuario, gastoActual, voiceBase64, userId, voiceMimeType);
   if (!categorizado) {
     return bot.sendMessage(chatId, '🤔 No pude entender el detalle. Escribime en texto de qué fue el gasto (ej: <code>Asado con amigos</code>).', { parse_mode: 'HTML' });
   }
@@ -1076,8 +1101,9 @@ const resolveTelegramUser = async (chatId) => {
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text || '';
-  const voice = msg.voice;
+  const audioMsg = msg.voice || msg.audio || null;
   const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+  const document = msg.document || null;
   const caption = (msg.caption || '').trim();
 
   // Comando de vinculación /vincular <codigo> (antes de validar sesión vinculada)
@@ -1148,16 +1174,22 @@ bot.on('message', async (msg) => {
     } catch (e) {}
   }
 
-  if (!text && !voice && !photo) return;
+  if (!text && !audioMsg && !photo && !document) return;
   console.log(
     `📩 [Telegram user=${tgUser.username} chat=${chatId}]:`,
-    text ? `"${text}"` : (photo ? `[Foto de ticket${caption ? `: "${caption}"` : ''}]` : '[Nota de voz]')
+    text
+      ? `"${text}"`
+      : photo
+        ? `[Foto de ticket${caption ? `: "${caption}"` : ''}]`
+        : document
+          ? `[Documento ${document.mime_type || ''} "${document.file_name || ''}"${caption ? `: "${caption}"` : ''}]`
+          : `[Audio ${audioMsg.mime_type || 'audio/ogg'}]`
   );
 
   if (text.startsWith('/start')) {
     return bot.sendMessage(
       chatId,
-      `¡Hola <b>${escapeHtml(tgUser.display_name || tgUser.username)}</b>! Soy tu bot de gastos. Mandame un texto (ej: "Gasté 5000 en el kiosco"), un audio o una <b>foto de un ticket</b>, y lo guardo al toque en tu cuenta.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /hoy - Ver gastos del día\n• /ultimos - Ver últimos 8 gastos (con edición rápida)\n• /sin_categorizar - Ver gastos pendientes en "Otros"\n• /tarjeta - Resumen proyectado del cierre de tarjeta\n• /reglas - Ver o borrar reglas automáticas\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /deshacer - Borrar el último gasto`,
+      `¡Hola <b>${escapeHtml(tgUser.display_name || tgUser.username)}</b>! Soy tu bot de gastos. Mandame un texto (ej: "Gasté 5000 en el kiosco"), un audio, una <b>foto de ticket</b> o un <b>PDF de comprobante</b> (ej: Ualá, transferencia, QR), y lo guardo al toque en tu cuenta.\n\n📌 <b>Comandos útiles:</b>\n• /resumen - Ver métricas del mes\n• /hoy - Ver gastos del día\n• /ultimos - Ver últimos 8 gastos (con edición rápida)\n• /sin_categorizar - Ver gastos pendientes en "Otros"\n• /tarjeta - Resumen proyectado del cierre de tarjeta\n• /reglas - Ver o borrar reglas automáticas\n• /exportar - Descargar gastos del mes en CSV (Excel)\n• /deshacer - Borrar el último gasto`,
       { parse_mode: 'HTML' }
     );
   }
@@ -1553,7 +1585,7 @@ bot.on('message', async (msg) => {
   }
 
   // --- EDICIÓN / CATEGORIZACIÓN DE GASTO EXISTENTE (Reply al mensaje o botón "Editar / Categorizar") ---
-  if (!text.startsWith('/') && (text || voice)) {
+  if (!text.startsWith('/') && (text || audioMsg)) {
     try {
       let targetEdit = null;
 
@@ -1585,11 +1617,12 @@ bot.on('message', async (msg) => {
 
       if (targetEdit) {
         let voiceBase64 = null;
-        if (voice) {
+        const audioMime = (audioMsg && audioMsg.mime_type) || 'audio/ogg';
+        if (audioMsg) {
           bot.sendMessage(chatId, '🎙️ Procesando aclaración por audio...');
-          voiceBase64 = await downloadTelegramVoiceBase64(voice.file_id);
+          voiceBase64 = await downloadTelegramVoiceBase64(audioMsg.file_id);
         }
-        return await aplicarEdicionGastoTelegram(userId, chatId, targetEdit.gasto_id, text, voiceBase64, targetEdit.source_message_id);
+        return await aplicarEdicionGastoTelegram(userId, chatId, targetEdit.gasto_id, text, voiceBase64, targetEdit.source_message_id, audioMime);
       }
     } catch (editErr) {
       console.error('Error aplicando edición de gasto:', editErr);
@@ -1603,9 +1636,30 @@ bot.on('message', async (msg) => {
 
     let data = null;
 
-    if (voice) {
-      bot.sendMessage(chatId, '🎙️ Procesando audio...');
-      const base64Audio = await downloadTelegramFileBase64(voice.file_id);
+    if (audioMsg) {
+      await bot.sendMessage(chatId, '🎙️ Procesando audio...');
+      const audioMime = audioMsg.mime_type || 'audio/ogg';
+      const base64Audio = await downloadTelegramFileBase64(audioMsg.file_id);
+      const audioPrompt = `Escuchá atentamente este audio en español rioplatense (Argentina)${caption ? `. Texto adjunto: "${caption}"` : ''}.
+Transcribí brevemente lo que dijo el usuario en "transcripcion" y extraé TODOS los gastos detectados en "gastos".
+Recordá los modismos argentinos: "luca/lucas" = 1000 (ej. "5 lucas" = 5000, "diez lucas" = 10000), "palo" = 1000000, "k" = 1000, "mangos/pesos" = ARS.
+Si no menciona ningún gasto o monto claro, devolvé {"transcripcion": "<lo que escuchaste>", "error": "no_es_gasto"}.
+Devolvé ÚNICAMENTE JSON válido con esta estructura:
+{
+  "transcripcion": "gasté cinco mil pesos en el kiosco",
+  "gastos": [
+    {
+      "monto": 5000,
+      "descripcion": "Compra en kiosco",
+      "categoria": "Kiosco_y_Despensa",
+      "subcategoria": "Antojos_y_Snacks",
+      "metodo_pago": "Debito_Efectivo",
+      "cuotas": 1,
+      "monto_tipo": "total",
+      "fecha": null
+    }
+  ]
+}`;
 
       for (const modelName of MODEL_CANDIDATES) {
         try {
@@ -1613,32 +1667,42 @@ bot.on('message', async (msg) => {
           const geminiResult = await dynamicModel.generateContent([
             {
               inlineData: {
-                mimeType: 'audio/ogg',
+                mimeType: audioMime,
                 data: base64Audio
               }
             },
-            { text: 'Extrae los datos al JSON solicitado a partir del audio.' }
+            { text: audioPrompt }
           ]);
-          let jsonText = geminiResult.response.text();
-          jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
-          data = JSON.parse(jsonText);
-          if (data) break;
+          data = parseGeminiJson(geminiResult.response.text());
+          if (data) {
+            console.log(`✅ [Audio ${audioMime}] Procesado por ${modelName}:`, JSON.stringify(data));
+            break;
+          }
         } catch (err) {
-          console.warn(`[Audio] Modelo ${modelName} falló:`, err.message);
+          console.warn(`[Audio ${audioMime}] Modelo ${modelName} falló:`, err.message);
+        }
+      }
+
+      if (data?.transcripcion && (!Array.isArray(data.gastos) || data.gastos.length === 0)) {
+        const localFromSpeech = fallbackLocalParse(data.transcripcion);
+        if (localFromSpeech) {
+          data = { ...localFromSpeech, transcripcion: data.transcripcion };
+          console.log('⚡ [Audio] Recuperado por parser local desde transcripción:', JSON.stringify(data));
         }
       }
     } else if (photo) {
-      bot.sendMessage(chatId, '🧾 Analizando ticket...');
+      await bot.sendMessage(chatId, '🧾 Analizando ticket...');
       const base64Img = await downloadTelegramFileBase64(photo.file_id);
       const captionHint = caption ? ` Comentario del usuario sobre la foto: "${caption}".` : '';
-      const photoPrompt = `Analizá esta foto de un ticket, factura o comprobante de compra en Argentina.${captionHint}
+      const photoPrompt = `Analizá esta foto de un ticket, factura, pago QR o comprobante de compra/transferencia en Argentina.${captionHint}
 Extraé el gasto al JSON solicitado usando el TOTAL FINAL abonado.
 Reglas clave:
+- Si el comprobante corresponde claramente a un INGRESO o transferencia RECIBIDA a favor del usuario (ej. "Recibiste", "Te transfirieron", "Transferencia recibida"), devolvé {"error":"es_ingreso"}.
 - Si el ticket tiene fecha visible (en Argentina DD/MM/YYYY o DD/MM/YY), convertila a "YYYY-MM-DD" en el campo "fecha"; si no se ve o es de hoy, usá null.
-- Usá el nombre real del comercio en "descripcion" (2 a 5 palabras, primera letra en mayúscula).
+- Usá el nombre real del comercio o destinatario en "descripcion" (2 a 5 palabras, primera letra en mayúscula).
 - Elegí "categoria" y "subcategoria" estrictamente de tus categorías disponibles.
 - Si menciona pago en cuotas con tarjeta de crédito, usá "metodo_pago": "Tarjeta_Credito" y el número en "cuotas"; si no, "Debito_Efectivo" y 1 cuota.
-- Si es un comprobante ilegible o no corresponde a un gasto, devolvé {"error":"no_ticket"}.
+- Si es ilegible o no corresponde a un movimiento económico, devolvé {"error":"no_ticket"}.
 Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 
       for (const modelName of MODEL_CANDIDATES) {
@@ -1653,15 +1717,68 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
             },
             { text: photoPrompt }
           ]);
-          let jsonText = geminiResult.response.text();
-          jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
-          data = JSON.parse(jsonText);
+          data = parseGeminiJson(geminiResult.response.text());
           if (data) {
             console.log(`✅ Ticket procesado por ${modelName}:`, JSON.stringify(data));
             break;
           }
         } catch (err) {
           console.warn(`[Foto Ticket] Modelo ${modelName} falló:`, err.message);
+        }
+      }
+    } else if (document) {
+      const docName = (document.file_name || '').toLowerCase();
+      const rawMime = (document.mime_type || '').toLowerCase();
+      const isPdf = rawMime === 'application/pdf' || docName.endsWith('.pdf');
+      const isImgDoc = rawMime.startsWith('image/') || /\.(jpg|jpeg|png|webp|heic|heif)$/i.test(docName);
+
+      if (!isPdf && !isImgDoc) {
+        return bot.sendMessage(
+          chatId,
+          '📄 Solo puedo leer comprobantes en formato <b>PDF</b> o imagen (<b>JPG/PNG</b>).',
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      if (document.file_size && document.file_size > 18 * 1024 * 1024) {
+        return bot.sendMessage(chatId, '⚠️ El archivo es demasiado pesado (máximo 18 MB).');
+      }
+
+      const resolvedMime = isPdf ? 'application/pdf' : (rawMime.startsWith('image/') ? rawMime : 'image/jpeg');
+      await bot.sendMessage(chatId, isPdf ? '📄 Analizando comprobante PDF...' : '🧾 Analizando comprobante...');
+      const base64Doc = await downloadTelegramFileBase64(document.file_id);
+      const captionHint = caption ? ` Comentario del usuario: "${caption}".` : '';
+      const docPrompt = `Analizá este archivo ${isPdf ? 'PDF' : 'de imagen'} de un comprobante de pago, transferencia enviada, pago QR, ticket o factura en Argentina (por ejemplo Ualá, Mercado Pago, bancos argentinos).${captionHint}
+Extraé el gasto real al JSON solicitado usando el MONTO TOTAL abonado/transferido.
+Reglas clave:
+- Si el comprobante corresponde claramente a un INGRESO o transferencia RECIBIDA a favor del usuario ("Recibiste", "Te transfirieron", "Transferencia recibida", "Acreditación"), devolvé {"error":"es_ingreso"}.
+- Atención al formato numérico argentino: "." separa miles y "," separa decimales (ej. "$7.000,00" -> 7000, "$12.500,50" -> 12500.5).
+- Atención al formato de fechas en Argentina: SIEMPRE DD-MM-YYYY o DD/MM/YYYY (ej. "09-12-2026" o "09/12/2026" es 9 de diciembre = "2026-12-09", NUNCA 12 de septiembre). Si no tiene fecha visible o es de hoy, usá null.
+- Usá en "descripcion" el nombre limpio del comercio o destinatario (ej: "Transferencia Lourdes Noceda", "Pago QR Kiosco Central", "Carrefour Express").
+- Elegí "categoria" y "subcategoria" estrictamente de tus categorías disponibles (si es transferencia sin detalle claro, podés usar "Otros").
+- Si menciona pago en cuotas con tarjeta de crédito, usá "metodo_pago": "Tarjeta_Credito" y el número en "cuotas"; para transferencias, QR o prepaga Ualá usá "Debito_Efectivo" y 1 cuota.
+- Si es ilegible o no corresponde a un comprobante de gasto, devolvé {"error":"no_ticket"}.
+Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
+
+      for (const modelName of MODEL_CANDIDATES) {
+        try {
+          const dynamicModel = await getGeminiModel(modelName, userId);
+          const geminiResult = await dynamicModel.generateContent([
+            {
+              inlineData: {
+                mimeType: resolvedMime,
+                data: base64Doc
+              }
+            },
+            { text: docPrompt }
+          ]);
+          data = parseGeminiJson(geminiResult.response.text());
+          if (data) {
+            console.log(`✅ [Documento ${resolvedMime}] Procesado por ${modelName}:`, JSON.stringify(data));
+            break;
+          }
+        } catch (err) {
+          console.warn(`[Documento ${resolvedMime}] Modelo ${modelName} falló:`, err.message);
         }
       }
     } else {
@@ -1671,9 +1788,7 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
           const dynamicModel = await getGeminiModel(modelName, userId);
           const prompt = `Extrae los datos al JSON solicitado: "${text}"`;
           const geminiResult = await dynamicModel.generateContent(prompt);
-          let jsonText = geminiResult.response.text();
-          jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
-          data = JSON.parse(jsonText);
+          data = parseGeminiJson(geminiResult.response.text());
           if (data) {
             console.log(`✅ Procesado con éxito por ${modelName}:`, JSON.stringify(data));
             break;
@@ -1693,7 +1808,32 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       }
     }
 
+    if (data?.error === 'es_ingreso') {
+      return bot.sendMessage(
+        chatId,
+        'ℹ️ Ese comprobante corresponde a un <b>ingreso o transferencia recibida</b>, así que no lo anoté como gasto.',
+        { parse_mode: 'HTML' }
+      );
+    }
+
     if (!data || data.error) {
+      if (audioMsg) {
+        const heardHtml = data?.transcripcion
+          ? `\n\n🗣️ <i>Escuché: "${escapeHtml(data.transcripcion)}"</i>`
+          : '';
+        return bot.sendMessage(
+          chatId,
+          `🎙️ <b>No pude detectar un gasto claro en ese audio.</b>${heardHtml}\n\n💡 <i>Probá decir el monto y el motivo, por ejemplo: "gasté 5000 en el kiosco" o "transferí 12 mil de comida".</i>`,
+          { parse_mode: 'HTML' }
+        );
+      }
+      if (document) {
+        return bot.sendMessage(
+          chatId,
+          '📄 <b>No pude leer un gasto válido en ese archivo.</b>\n\n💡 <i>Asegurate de que sea un comprobante PDF o imagen legible con el monto, o agregale el monto en el comentario (ej: <code>7500 transferencia</code>).</i>',
+          { parse_mode: 'HTML' }
+        );
+      }
       if (photo) {
         return bot.sendMessage(
           chatId,
@@ -1704,7 +1844,9 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       return bot.sendMessage(chatId, '🤔 <b>No entendí eso como un gasto.</b>\n\n💡 <i>Podés escribir de forma simple, por ejemplo:</i>\n• <code>50000 arreglo caño de agua</code>\n• <code>50k nafta</code>\n• <code>3500 almuerzo</code>\n• <code>ayer 15k supermercado</code>', { parse_mode: 'HTML' });
     }
 
-    const items = Array.isArray(data.gastos) ? data.gastos : (data.monto !== undefined ? [data] : []);
+    const items = Array.isArray(data)
+      ? data
+      : (Array.isArray(data.gastos) ? data.gastos : (data.monto !== undefined ? [data] : []));
 
     if (items.length === 0) {
       return bot.sendMessage(chatId, '⚠️ <b>No pude identificar el monto en tu mensaje.</b>\n\n💡 <i>Asegurate de incluir el número (ej: <code>50k arreglo caño</code> o <code>50000 arreglo caño</code>).</i>', { parse_mode: 'HTML' });

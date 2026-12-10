@@ -8,7 +8,7 @@ const router = express.Router();
 let deps = {
   pool: null,
   getGeminiModel: null,
-  modelCandidates: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+  modelCandidates: ['gemini-2.5-flash', 'gemini-flash-latest'],
   getCategoryEmoji: null,
   appendGastoToSheets: null,
   obtenerChatIdsNotificaciones: null,
@@ -374,7 +374,7 @@ const parseUalaDateToUtcIso = (rawText, fallbackTimestamp) => {
 
 const parseWithGemini = async (rawText, userId = 1) => {
   if (!deps.getGeminiModel) return null;
-  const candidates = deps.modelCandidates || ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+  const candidates = deps.modelCandidates || ['gemini-2.5-flash', 'gemini-flash-latest'];
 
   const prompt = `Analizá esta notificación o correo automático de Ualá (Argentina) y respondé ÚNICAMENTE con un JSON válido (sin markdown ni \`\`\`):
 Texto recibido: "${rawText.slice(0, 1500)}"
