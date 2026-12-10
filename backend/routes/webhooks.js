@@ -72,7 +72,7 @@ const shouldIgnoreUalaText = (text) => {
     return { ignore: true, reason: 'Pago rechazado o fallido' };
   }
 
-  const outgoingExpenseRegex = /\b(pagaste|compra aprobada|realizaste un pago|hiciste un pago|pago exitoso|pago aprobado|transferiste|realizaste una transferencia|hiciste una transferencia|enviaste una transferencia|transferencia enviada|transferencia realizada|consumo aprobado|comprobante de pago|comprobante de transferencia|debitamos)\b/;
+  const outgoingExpenseRegex = /\b(pagaste|compra aprobada|realizaste un pago|hiciste un pago|pago exitoso|pago aprobado|pago con qr|pagaste con qr|compra con qr|pago qr|transferiste|realizaste una transferencia|hiciste una transferencia|enviaste una transferencia|transferencia enviada|transferencia realizada|consumo aprobado|comprobante de pago|comprobante de transferencia|debitamos)\b/;
   const isOutgoing = outgoingExpenseRegex.test(head);
 
   const otherIncomeRegex = /\b(acreditamos|acreditacion|devolucion|reintegro|cashback|rendimiento|rendimientos|ganaste|rescate|plazo fijo|inversion acreditada|fci)\b/;

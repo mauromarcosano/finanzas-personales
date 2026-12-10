@@ -134,16 +134,15 @@ const initDB = async () => {
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS recordatorio_config (
-        id INT PRIMARY KEY DEFAULT 1,
+        id INT DEFAULT 1,
         hora VARCHAR(5) DEFAULT '21:30',
         activo BOOLEAN DEFAULT true
       );
     `);
-    await pool.query(`
-      INSERT INTO recordatorio_config (id, hora, activo)
-      VALUES (1, '21:30', true)
-      ON CONFLICT (id) DO NOTHING;
-    `);
+    const recCountPre = await pool.query('SELECT COUNT(*)::int AS total FROM recordatorio_config;');
+    if ((recCountPre.rows[0]?.total || 0) === 0) {
+      await pool.query(`INSERT INTO recordatorio_config (id, hora, activo) VALUES (1, '21:30', true);`);
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS telegram_users (
