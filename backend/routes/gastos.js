@@ -57,7 +57,7 @@ router.get('/export/csv', async (req, res) => {
     const year = parseInt(req.query.year, 10) || now.getFullYear();
 
     const result = await pool.query(`
-      SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda
+      SELECT id, fecha, descripcion, categoria, subcategoria, metodo_pago, monto, moneda, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje
       FROM gastos
       WHERE user_id = $1
         AND extract(month from (fecha AT TIME ZONE 'UTC' AT TIME ZONE 'America/Argentina/Buenos_Aires')) = $2
@@ -65,7 +65,7 @@ router.get('/export/csv', async (req, res) => {
       ORDER BY fecha ASC;
     `, [userId, month, year]);
 
-    let csv = '\uFEFFFecha;Hora;Descripción;Categoría;Subcategoría;Método de Pago;Monto;Moneda\n';
+    let csv = '\uFEFFFecha;Hora;Descripción;Categoría;Subcategoría;Método de Pago;Monto ARS;Moneda;Moneda Origen;Monto Origen;Cotización;Billetera Viaje\n';
     result.rows.forEach(row => {
       const f = new Date(row.fecha);
       const fechaStr = f.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
@@ -76,8 +76,12 @@ router.get('/export/csv', async (req, res) => {
       const metodo = `"${(row.metodo_pago || 'Debito_Efectivo').replace(/_/g, ' ')}"`;
       const montoStr = parseFloat(row.monto || 0).toFixed(2).replace('.', ',');
       const moneda = row.moneda || 'ARS';
+      const monedaOrigen = row.moneda_origen || 'ARS';
+      const montoOrigen = row.monto_origen !== null && row.monto_origen !== undefined ? parseFloat(row.monto_origen).toFixed(2).replace('.', ',') : '';
+      const cotiz = row.cotizacion_aplicada !== null && row.cotizacion_aplicada !== undefined ? parseFloat(row.cotizacion_aplicada).toFixed(2).replace('.', ',') : '';
+      const billetera = `"${(row.billetera_viaje || '').replace(/"/g, '""')}"`;
 
-      csv += `${fechaStr};${horaStr};${desc};${cat};${sub};${metodo};${montoStr};${moneda}\n`;
+      csv += `${fechaStr};${horaStr};${desc};${cat};${sub};${metodo};${montoStr};${moneda};${monedaOrigen};${montoOrigen};${cotiz};${billetera}\n`;
     });
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -103,10 +107,30 @@ router.post('/', async (req, res) => {
       chat_id,
       fecha,
       tarjeta_id,
-      fecha_primer_vencimiento
+      fecha_primer_vencimiento,
+      moneda_origen,
+      monto_origen,
+      cotizacion_aplicada,
+      billetera_viaje
     } = req.body;
     const m_pago = metodo_pago || 'Debito_Efectivo';
     const fechaNorm = normalizeFechaForDb(fecha);
+
+    const monedaOrigen = typeof moneda_origen === 'string' && moneda_origen.trim()
+      ? moneda_origen.trim().toUpperCase().slice(0, 10)
+      : 'ARS';
+    const parsedMontoOrigen = monedaOrigen !== 'ARS' && monto_origen !== undefined && monto_origen !== null && monto_origen !== ''
+      ? Number(parseFloat(monto_origen).toFixed(2))
+      : null;
+    const parsedCotiz = monedaOrigen !== 'ARS' && cotizacion_aplicada !== undefined && cotizacion_aplicada !== null && cotizacion_aplicada !== ''
+      ? Number(parseFloat(cotizacion_aplicada).toFixed(4))
+      : null;
+    const cleanBilletera = monedaOrigen !== 'ARS' && billetera_viaje
+      ? String(billetera_viaje).trim().slice(0, 60)
+      : null;
+    const montoArsFinal = (parsedMontoOrigen && parsedCotiz && Number.isFinite(parsedMontoOrigen) && Number.isFinite(parsedCotiz))
+      ? Number((parsedMontoOrigen * parsedCotiz).toFixed(2))
+      : parseFloat(monto);
 
     // Resolver chat_id y google_sheet_id del usuario actual
     let resolvedChatId = chat_id || 0;
@@ -123,7 +147,7 @@ router.post('/', async (req, res) => {
     if (m_pago === 'Tarjeta_Credito') {
       const c = parseInt(cuotas, 10) || 1;
       const cuotaActualParsed = parseInt(cuota_actual, 10) || 1;
-      const montoIngresado = parseFloat(monto);
+      const montoIngresado = montoArsFinal;
       const esTotal = req.body.monto_tipo === 'total';
 
       let monto_total = montoIngresado;
@@ -204,18 +228,18 @@ router.post('/', async (req, res) => {
     let params;
     if (fechaNorm) {
       query = `
-        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::timestamptz AT TIME ZONE 'UTC'), $9)
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::timestamptz AT TIME ZONE 'UTC'), $9, $10, $11, $12, $13)
         RETURNING *;
       `;
-      params = [userId, resolvedChatId, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fechaNorm, parsedTarjetaId];
+      params = [userId, resolvedChatId, montoArsFinal, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, fechaNorm, parsedTarjetaId, monedaOrigen, parsedMontoOrigen, parsedCotiz, cleanBilletera];
     } else {
       query = `
-        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         RETURNING *;
       `;
-      params = [userId, resolvedChatId, monto, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, parsedTarjetaId];
+      params = [userId, resolvedChatId, montoArsFinal, descripcion, categoria || 'Otros', subcategoria || 'Otros', m_pago, parsedTarjetaId, monedaOrigen, parsedMontoOrigen, parsedCotiz, cleanBilletera];
     }
     const result = await pool.query(query, params);
     const nuevoGasto = result.rows[0];
@@ -325,10 +349,15 @@ router.put('/:id', async (req, res) => {
   try {
     const userId = req.userId || 1;
     const { id } = req.params;
-    const { monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id } = req.body;
+    const { monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje } = req.body;
     const m_pago = metodo_pago || 'Debito_Efectivo';
     const fechaNorm = normalizeFechaForDb(fecha);
     const parsedTarjetaId = m_pago === 'Tarjeta_Credito' && tarjeta_id ? parseInt(tarjeta_id, 10) : null;
+
+    const nextMoneda = moneda_origen !== undefined ? String(moneda_origen || 'ARS').trim().toUpperCase().slice(0, 10) : null;
+    const nextMontoOrigen = monto_origen !== undefined && monto_origen !== null && monto_origen !== '' ? Number(parseFloat(monto_origen).toFixed(2)) : null;
+    const nextCotiz = cotizacion_aplicada !== undefined && cotizacion_aplicada !== null && cotizacion_aplicada !== '' ? Number(parseFloat(cotizacion_aplicada).toFixed(4)) : null;
+    const nextBilletera = billetera_viaje !== undefined ? (billetera_viaje ? String(billetera_viaje).trim().slice(0, 60) : null) : undefined;
 
     let query;
     let params;
@@ -336,7 +365,17 @@ router.put('/:id', async (req, res) => {
       query = `
         WITH updated AS (
           UPDATE gastos
-          SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, fecha = ($6::timestamptz AT TIME ZONE 'UTC'), tarjeta_id = $7
+          SET monto = $1,
+              descripcion = $2,
+              categoria = $3,
+              subcategoria = $4,
+              metodo_pago = $5,
+              fecha = ($6::timestamptz AT TIME ZONE 'UTC'),
+              tarjeta_id = $7,
+              moneda_origen = COALESCE($10, moneda_origen),
+              monto_origen = COALESCE($11, monto_origen),
+              cotizacion_aplicada = COALESCE($12, cotizacion_aplicada),
+              billetera_viaje = CASE WHEN $13::boolean THEN $14 ELSE billetera_viaje END
           WHERE id = $8 AND user_id = $9
           RETURNING *
         )
@@ -344,12 +383,21 @@ router.put('/:id', async (req, res) => {
         FROM updated u
         LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;
       `;
-      params = [monto, descripcion, categoria, subcategoria, m_pago, fechaNorm, parsedTarjetaId, id, userId];
+      params = [monto, descripcion, categoria, subcategoria, m_pago, fechaNorm, parsedTarjetaId, id, userId, nextMoneda, nextMontoOrigen, nextCotiz, nextBilletera !== undefined, nextBilletera ?? null];
     } else {
       query = `
         WITH updated AS (
           UPDATE gastos
-          SET monto = $1, descripcion = $2, categoria = $3, subcategoria = $4, metodo_pago = $5, tarjeta_id = $6
+          SET monto = $1,
+              descripcion = $2,
+              categoria = $3,
+              subcategoria = $4,
+              metodo_pago = $5,
+              tarjeta_id = $6,
+              moneda_origen = COALESCE($9, moneda_origen),
+              monto_origen = COALESCE($10, monto_origen),
+              cotizacion_aplicada = COALESCE($11, cotizacion_aplicada),
+              billetera_viaje = CASE WHEN $12::boolean THEN $13 ELSE billetera_viaje END
           WHERE id = $7 AND user_id = $8
           RETURNING *
         )
@@ -357,7 +405,7 @@ router.put('/:id', async (req, res) => {
         FROM updated u
         LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;
       `;
-      params = [monto, descripcion, categoria, subcategoria, m_pago, parsedTarjetaId, id, userId];
+      params = [monto, descripcion, categoria, subcategoria, m_pago, parsedTarjetaId, id, userId, nextMoneda, nextMontoOrigen, nextCotiz, nextBilletera !== undefined, nextBilletera ?? null];
     }
 
     const result = await pool.query(query, params);

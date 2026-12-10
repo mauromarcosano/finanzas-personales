@@ -62,6 +62,7 @@ const serializeUser = (user) => ({
   display_name: user.display_name,
   role: user.role,
   theme: user.theme || 'zinc-dark',
+  travel_config: user.travel_config || null,
   telegram_linked: Boolean(user.telegram_chat_id),
   webhook_token: user.webhook_token || null,
   created_at: user.created_at
@@ -180,7 +181,7 @@ router.post('/login', async (req, res) => {
 router.get('/me', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, username, display_name, role, theme, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
+      'SELECT id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
       [req.userId]
     );
     if (result.rows.length === 0) {
@@ -210,6 +211,40 @@ router.put('/theme', async (req, res) => {
     res.json({ success: true, theme: result.rows[0].theme });
   } catch (error) {
     console.error('Error actualizando tema:', error);
+    res.status(500).json({ error: 'Error interno del servidor' });
+  }
+});
+
+// Guardar configuración de Modo Viaje del usuario actual
+router.put('/travel-mode', async (req, res) => {
+  const { enabled = false, currency = 'BRL', wallet = 'ARQ', startDate = '', endDate = '' } = req.body || {};
+  const allowedCurrencies = new Set(['BRL', 'USD', 'EUR']);
+  const cleanCurrency = allowedCurrencies.has(String(currency).toUpperCase())
+    ? String(currency).toUpperCase()
+    : 'BRL';
+  const cleanWallet = typeof wallet === 'string' && wallet.trim() ? wallet.trim().slice(0, 60) : 'ARQ';
+  const cleanStart = typeof startDate === 'string' ? startDate.trim().slice(0, 10) : '';
+  const cleanEnd = typeof endDate === 'string' ? endDate.trim().slice(0, 10) : '';
+
+  const payload = {
+    enabled: Boolean(enabled),
+    currency: cleanCurrency,
+    wallet: cleanWallet,
+    startDate: cleanStart,
+    endDate: cleanEnd
+  };
+
+  try {
+    const result = await pool.query(
+      'UPDATE users SET travel_config = $1::jsonb WHERE id = $2 RETURNING travel_config;',
+      [JSON.stringify(payload), req.userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+    res.json({ success: true, travel_config: result.rows[0].travel_config });
+  } catch (error) {
+    console.error('Error guardando Modo Viaje:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
   }
 });

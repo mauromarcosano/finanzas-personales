@@ -3,6 +3,7 @@ import { CreditCard, AlertCircle, Pencil, Download, Search, X, ArrowUpRight, Arr
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 import BankBadge from './BankBadge';
+import { getCurrencyMeta, formatTravelSubtitle } from '../services/currencyService';
 const CountUp = ReactCountUp.default || ReactCountUp;
 
 const Dashboard = ({
@@ -525,6 +526,9 @@ const Dashboard = ({
             <AnimatePresence initial={false}>
               {filteredGastos.map(g => {
                 const isCatActive = categoryFilter !== 'Todas' && g.categoria === categoryFilter;
+                const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
+                const foreignMeta = isForeign ? getCurrencyMeta(g.moneda_origen) : null;
+                const travelSub = isForeign ? formatTravelSubtitle(g) : null;
                 return (
                   <motion.div
                     layout="position"
@@ -537,6 +541,11 @@ const Dashboard = ({
                     key={g.id}
                   >
                     <div className="expense-row-left">
+                      {isForeign && (
+                        <span className="expense-flag-badge" title={`${foreignMeta.label}${g.billetera_viaje ? ` · ${g.billetera_viaje}` : ''}`}>
+                          {foreignMeta.flag}
+                        </span>
+                      )}
                       <span className="expense-row-title">{g.descripcion}</span>
                       {g.metodo_pago === 'Tarjeta_Credito' && (
                         g.tarjeta_banco
@@ -570,9 +579,16 @@ const Dashboard = ({
                       <span className="expense-row-date">
                         {new Date(g.fecha).toLocaleDateString('es-AR', { month: 'short', day: 'numeric' })}
                       </span>
-                      <span className="expense-row-amount">
-                        ${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
-                      </span>
+                      <div className="expense-amount-stack">
+                        <span className="expense-row-amount">
+                          ${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                        </span>
+                        {travelSub && (
+                          <span className="expense-origin-sub tabular-nums">
+                            {travelSub}
+                          </span>
+                        )}
+                      </div>
                       <div className="row-actions">
                         <button
                           type="button"

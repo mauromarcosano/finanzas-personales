@@ -250,6 +250,11 @@ const initDB = async () => {
       await pool.query(`ALTER TABLE compras_tarjeta ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
       await pool.query(`ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
       await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS tarjeta_id INTEGER REFERENCES tarjetas(id) ON DELETE SET NULL;`);
+      await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS moneda_origen VARCHAR(10) DEFAULT 'ARS';`);
+      await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS monto_origen NUMERIC(12,2);`);
+      await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS cotizacion_aplicada NUMERIC(12,4);`);
+      await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS billetera_viaje VARCHAR(60);`);
+      await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS travel_config JSONB;`);
       await pool.query(`
         UPDATE compras_tarjeta
         SET tarjeta_id = (SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1)
@@ -397,6 +402,7 @@ const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder,
 const { router: authRouter, JWT_SECRET, setOnUsersChanged } = require('./routes/auth');
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
+const cotizacionesRouter = require('./routes/cotizaciones');
 const jwt = require('jsonwebtoken');
 
 let remindersCache = [];
@@ -466,6 +472,9 @@ const safeSecretMatch = (provided, expected) => {
 };
 
 const PUBLIC_AUTH_PATHS = new Set(['/auth/status', '/auth/login', '/auth/setup']);
+
+// Rutas públicas de cotizaciones (sin acceso a BDD ni datos sensibles)
+app.use('/api/cotizaciones', cotizacionesRouter);
 
 // Middleware de autenticación global para /api/*
 app.use('/api', (req, res, next) => {

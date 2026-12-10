@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, FileText, Settings, Lock, RefreshCw, Plus, MoreHorizontal, LayoutDashboard, CreditCard, Download } from 'lucide-react';
+import { Wallet, ChevronLeft, ChevronRight, Sparkles, Bell, FileText, Settings, Lock, RefreshCw, Plus, MoreHorizontal, LayoutDashboard, CreditCard, Download, Plane } from 'lucide-react';
 import { toast } from 'sonner';
 import './index.css';
 
@@ -12,9 +12,17 @@ import ReminderModal from './components/modals/ReminderModal';
 import ScanResumenModal from './components/modals/ScanResumenModal';
 import ConfigModal from './components/modals/ConfigModal';
 import BudgetModal from './components/modals/BudgetModal';
+import TravelModeModal from './components/modals/TravelModeModal';
 import AuthLockScreen, { getIsAuthenticated, logoutUser } from './components/AuthLockScreen';
 
 import { API_BASE } from './config';
+import {
+  loadTravelConfig,
+  saveTravelConfigLocal,
+  getCachedTravelRates,
+  fetchTravelRates,
+  getCurrencyMeta
+} from './services/currencyService';
 
 const API_URL = `${API_BASE}/api/gastos`;
 
@@ -38,6 +46,10 @@ function App() {
   const [categoriasConfig, setCategoriasConfig] = useState([]);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
+  const [isTravelModalOpen, setIsTravelModalOpen] = useState(false);
+  const [travelConfig, setTravelConfig] = useState(() => loadTravelConfig());
+  const [travelRates, setTravelRates] = useState(() => getCachedTravelRates());
+  const [refreshingRates, setRefreshingRates] = useState(false);
   const [monthlyStats, setMonthlyStats] = useState(null);
   const [presupuestos, setPresupuestos] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -153,10 +165,47 @@ function App() {
       if (res.ok) {
         const user = await res.json();
         setCurrentUser(user);
+        if (user?.travel_config) {
+          setTravelConfig(saveTravelConfigLocal(user.travel_config));
+        }
       }
     } catch (error) {
       console.error('Error fetching user profile:', error);
     }
+  };
+
+  const refreshTravelRates = async (force = false) => {
+    setRefreshingRates(true);
+    try {
+      const next = await fetchTravelRates(force);
+      setTravelRates(next);
+      return next;
+    } finally {
+      setRefreshingRates(false);
+    }
+  };
+
+  const handleSaveTravelConfig = async (nextConfig) => {
+    const savedLocal = saveTravelConfigLocal(nextConfig);
+    setTravelConfig(savedLocal);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/travel-mode`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(savedLocal)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.travel_config) {
+          setTravelConfig(saveTravelConfigLocal(data.travel_config));
+        }
+      }
+    } catch (_) {}
+    toast.success(
+      savedLocal.enabled
+        ? `Modo Viaje activado (${getCurrencyMeta(savedLocal.currency).flag} ${savedLocal.wallet})`
+        : 'Modo Viaje desactivado'
+    );
   };
 
   const activeTheme = currentUser?.theme || localStorage.getItem('billetera_theme') || 'zinc-dark';
@@ -225,6 +274,7 @@ function App() {
     fetchCurrentUser();
     refreshAllData(false, currentDate);
     fetchCategoriasConfig();
+    refreshTravelRates(false);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && Date.now() - lastFetchRef.current > 10000) {
@@ -324,6 +374,10 @@ function App() {
       const formData = new FormData(e.target);
       const rawTarjetaId = formData.get('tarjeta_id');
       const rawFirstDue = formData.get('fecha_primer_vencimiento');
+      const rawMonedaOrigen = formData.get('moneda_origen');
+      const rawMontoOrigen = formData.get('monto_origen');
+      const rawCotiz = formData.get('cotizacion_aplicada');
+      const rawBilletera = formData.get('billetera_viaje');
       const newGasto = {
         descripcion: formData.get('descripcion'),
         monto: parseFloat(formData.get('monto')),
@@ -335,7 +389,11 @@ function App() {
         monto_tipo: formData.get('monto_tipo') || 'por_cuota',
         fecha: formData.get('fecha') || undefined,
         tarjeta_id: rawTarjetaId ? parseInt(rawTarjetaId, 10) : undefined,
-        fecha_primer_vencimiento: rawFirstDue || undefined
+        fecha_primer_vencimiento: rawFirstDue || undefined,
+        moneda_origen: rawMonedaOrigen || 'ARS',
+        monto_origen: rawMontoOrigen ? parseFloat(rawMontoOrigen) : undefined,
+        cotizacion_aplicada: rawCotiz ? parseFloat(rawCotiz) : undefined,
+        billetera_viaje: rawBilletera || undefined
       };
 
       const res = await fetch(API_URL, {
@@ -527,6 +585,21 @@ function App() {
               {currentUser.display_name || currentUser.username}
             </span>
           )}
+          {travelConfig.enabled && (
+            <button
+              type="button"
+              className="travel-header-pill"
+              onClick={() => {
+                refreshTravelRates(false);
+                setIsTravelModalOpen(true);
+              }}
+              title="Configurar Modo Viaje"
+            >
+              <span>{getCurrencyMeta(travelConfig.currency).flag}</span>
+              <span className="desktop-only">Modo Viaje · {travelConfig.wallet}</span>
+              <span className="mobile-only">{travelConfig.wallet}</span>
+            </button>
+          )}
         </div>
 
         <div className="segmented-control header-segmented" role="tablist" aria-label="Vista principal">
@@ -594,6 +667,17 @@ function App() {
           </button>
 
           <div className="header-tools">
+            <button
+              type="button"
+              className={`icon-btn ${travelConfig.enabled ? 'travel-tool-active' : ''}`}
+              onClick={() => {
+                refreshTravelRates(false);
+                setIsTravelModalOpen(true);
+              }}
+              title="Modo Viaje"
+            >
+              <Plane size={16} />
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -778,6 +862,23 @@ function App() {
               <button
                 type="button"
                 className="action-sheet-item"
+                onClick={() => {
+                  closeActionSheet();
+                  refreshTravelRates(false);
+                  setIsTravelModalOpen(true);
+                }}
+              >
+                <Plane size={18} />
+                <span>Modo Viaje</span>
+                {travelConfig.enabled && (
+                  <span className="action-sheet-badge">
+                    {getCurrencyMeta(travelConfig.currency).flag} {travelConfig.wallet}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="action-sheet-item"
                 onClick={() => { closeActionSheet(); setIsAiModalOpen(true); }}
               >
                 <Sparkles size={18} />
@@ -859,6 +960,9 @@ function App() {
           categoriasConfig={categoriasConfig}
           tarjetas={tarjetas}
           fetchTarjetas={fetchTarjetas}
+          travelConfig={travelConfig}
+          travelRates={travelRates}
+          onRefreshTravelRates={refreshTravelRates}
         />
       )}
 
@@ -922,10 +1026,25 @@ function App() {
         />
       )}
 
+      <TravelModeModal
+        isOpen={isTravelModalOpen}
+        onClose={() => setIsTravelModalOpen(false)}
+        travelConfig={travelConfig}
+        travelRates={travelRates}
+        onSave={handleSaveTravelConfig}
+        onRefreshRates={refreshTravelRates}
+        refreshingRates={refreshingRates}
+      />
+
       {!isAuthenticated && (
         <AuthLockScreen
           onAuthenticated={(loggedUser) => {
-            if (loggedUser) setCurrentUser(loggedUser);
+            if (loggedUser) {
+              setCurrentUser(loggedUser);
+              if (loggedUser.travel_config) {
+                setTravelConfig(saveTravelConfigLocal(loggedUser.travel_config));
+              }
+            }
             setIsAuthenticated(true);
           }}
         />

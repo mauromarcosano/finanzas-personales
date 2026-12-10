@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Pencil, Trash2, X } from 'lucide-react';
 import CardSelector from '../CardSelector';
 import BottomSheet from '../BottomSheet';
+import { getCurrencyMeta, formatTravelSubtitle } from '../../services/currencyService';
 
 const EditModal = ({
   editingGasto,
@@ -38,6 +39,22 @@ const EditModal = ({
         </div>
 
         <form onSubmit={handleSaveEdit}>
+          {editingGasto.moneda_origen && editingGasto.moneda_origen !== 'ARS' && (
+            <div className="due-info-box" style={{ marginBottom: '0.9rem' }}>
+              <span style={{ fontSize: '1.05rem', lineHeight: 1 }}>{getCurrencyMeta(editingGasto.moneda_origen).flag}</span>
+              <div>
+                <div className="due-info-title tabular-nums">
+                  Pago en viaje: {formatTravelSubtitle(editingGasto) || editingGasto.moneda_origen}
+                </div>
+                {editingGasto.cotizacion_aplicada && (
+                  <div className="due-info-sub tabular-nums">
+                    Cotización aplicada: ${parseFloat(editingGasto.cotizacion_aplicada).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ARS
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="form-grid-2">
             <div className="form-group">
               <label>Descripción</label>

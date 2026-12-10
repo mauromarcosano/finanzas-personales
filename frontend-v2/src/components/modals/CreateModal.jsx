@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, X, AlertTriangle, CalendarClock } from 'lucide-react';
+import { Plus, X, AlertTriangle, CalendarClock, Pencil, Check, RotateCcw, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
 import CardSelector from '../CardSelector';
 import BottomSheet from '../BottomSheet';
+import {
+  TRAVEL_WALLETS,
+  getCurrencyMeta,
+  getRateFor
+} from '../../services/currencyService';
 
 const addMonthsYmd = (ymd, monthOffset) => {
   const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -51,16 +56,65 @@ const CreateModal = ({
   handleSaveCreate,
   categoriasConfig,
   tarjetas = [],
-  fetchTarjetas
+  fetchTarjetas,
+  travelConfig,
+  travelRates,
+  onRefreshTravelRates
 }) => {
   const [isSuscripcion, setIsSuscripcion] = useState(false);
-  const [metodoPago, setMetodoPago] = useState(currentTab === 'tarjetas' ? 'Tarjeta_Credito' : 'Debito_Efectivo');
+  const [metodoPago, setMetodoPago] = useState(() => {
+    if (currentTab === 'tarjetas') return 'Tarjeta_Credito';
+    if (travelConfig?.enabled && travelConfig?.wallet === 'Tarjeta') return 'Tarjeta_Credito';
+    return 'Debito_Efectivo';
+  });
   const [montoValue, setMontoValue] = useState(0);
   const [cuotasValue, setCuotasValue] = useState(1);
   const [montoTipo, setMontoTipo] = useState('por_cuota');
   const [selectedCat, setSelectedCat] = useState('');
   const [fechaCompra, setFechaCompra] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [cuotaActualValue, setCuotaActualValue] = useState(1);
+  const [selectedCurrency, setSelectedCurrency] = useState(() =>
+    travelConfig?.enabled ? (travelConfig.currency || 'BRL') : 'ARS'
+  );
+  const [selectedWallet, setSelectedWallet] = useState(() => travelConfig?.wallet || 'ARQ');
+  const [manualRate, setManualRate] = useState(null);
+  const [rateDraft, setRateDraft] = useState('');
+  const [isEditingRate, setIsEditingRate] = useState(false);
+
+  const curMeta = getCurrencyMeta(selectedCurrency);
+  const liveRate = useMemo(
+    () => getRateFor(travelRates, selectedCurrency, selectedWallet),
+    [travelRates, selectedCurrency, selectedWallet]
+  );
+  const appliedRate = selectedCurrency === 'ARS'
+    ? 1
+    : (manualRate !== null && Number.isFinite(manualRate) && manualRate > 0 ? manualRate : liveRate);
+  const convertedArs = useMemo(() => {
+    if (!Number.isFinite(montoValue) || montoValue <= 0) return 0;
+    if (selectedCurrency === 'ARS') return montoValue;
+    return Number((montoValue * (appliedRate || 0)).toFixed(2));
+  }, [montoValue, selectedCurrency, appliedRate]);
+
+  const activeTravelCur = travelConfig?.currency || 'BRL';
+  const quickCurrencyCodes = useMemo(() => {
+    const second = activeTravelCur === 'BRL' ? 'USD' : 'BRL';
+    return Array.from(new Set(['ARS', activeTravelCur, second]));
+  }, [activeTravelCur]);
+
+  const handleSelectCurrency = (code) => {
+    setSelectedCurrency(code);
+    setManualRate(null);
+    setIsEditingRate(false);
+  };
+
+  const handleSelectTravelWallet = (w) => {
+    setSelectedWallet(w.id);
+    setManualRate(null);
+    setIsEditingRate(false);
+    if (!isSuscripcion) {
+      setMetodoPago(w.isCard ? 'Tarjeta_Credito' : 'Debito_Efectivo');
+    }
+  };
 
   const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
   const [selectedTarjetaId, setSelectedTarjetaId] = useState(defaultCard ? String(defaultCard.id) : '');
@@ -143,24 +197,171 @@ const CreateModal = ({
         )}
 
         <form onSubmit={handleSubmit}>
+          <input type="hidden" name="monto" value={selectedCurrency === 'ARS' ? montoValue : convertedArs} />
+          <input type="hidden" name="moneda_origen" value={selectedCurrency} />
+          <input type="hidden" name="monto_origen" value={selectedCurrency !== 'ARS' ? montoValue : ''} />
+          <input type="hidden" name="cotizacion_aplicada" value={selectedCurrency !== 'ARS' ? appliedRate : ''} />
+          <input type="hidden" name="billetera_viaje" value={selectedCurrency !== 'ARS' ? selectedWallet : ''} />
+
           <div className="form-grid-2">
             <div className="form-group">
               <label>Descripción</label>
-              <input type="text" name="descripcion" required placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : 'Ej: Supermercado, Mercado Libre'} />
+              <input type="text" name="descripcion" required placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : (selectedCurrency !== 'ARS' ? 'Ej: Cena, Supermercado, Praia' : 'Ej: Supermercado, Mercado Libre')} />
             </div>
             <div className="form-group">
-              <label>Monto ($)</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem', gap: '0.4rem' }}>
+                <label style={{ marginBottom: 0 }}>Monto ({curMeta.symbol})</label>
+                <div className="currency-quick-toggle" role="group" aria-label="Moneda del gasto">
+                  {quickCurrencyCodes.map(code => {
+                    const meta = getCurrencyMeta(code);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        className={`currency-quick-btn ${selectedCurrency === code ? 'active' : ''}`}
+                        onClick={() => handleSelectCurrency(code)}
+                      >
+                        {code !== 'ARS' && <span>{meta.flag}</span>}
+                        <span>{code}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <input
                 type="number"
                 step="0.01"
-                name="monto"
+                name="monto_display"
                 required
                 className="tabular-nums"
-                placeholder={isSuscripcion ? 'Ej: 5000 (mensual)' : 'Ej: 47000'}
+                placeholder={isSuscripcion ? 'Ej: 5000 (mensual)' : (selectedCurrency === 'BRL' ? 'Ej: 50,00' : selectedCurrency === 'ARS' ? 'Ej: 47000' : 'Ej: 25,00')}
                 onChange={e => setMontoValue(parseFloat(e.target.value) || 0)}
               />
             </div>
           </div>
+
+          {selectedCurrency !== 'ARS' && (
+            <div className="travel-form-section">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem', gap: '0.5rem' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 500, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  Medio / Billetera de Viaje
+                </span>
+                {onRefreshTravelRates && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ height: '22px', padding: '0 0.4rem', fontSize: '0.7rem' }}
+                    onClick={() => onRefreshTravelRates(true)}
+                  >
+                    <RefreshCw size={10} /> Actualizar
+                  </button>
+                )}
+              </div>
+
+              <div className="travel-wallet-pills">
+                {TRAVEL_WALLETS.map(w => {
+                  const isActive = selectedWallet === w.id;
+                  const wRate = getRateFor(travelRates, selectedCurrency, w.id);
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      className={`travel-wallet-pill ${isActive ? 'active' : ''}`}
+                      onClick={() => handleSelectTravelWallet(w)}
+                    >
+                      <span>{w.shortLabel}</span>
+                      <span className="travel-wallet-pill-rate tabular-nums">${Math.round(wRate)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="travel-conversion-preview">
+                <div className="travel-conversion-main tabular-nums">
+                  <span className="travel-conversion-ars">
+                    ≈ $ {convertedArs.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ARS
+                  </span>
+                  <span className="travel-conversion-rate">
+                    Cotización {selectedWallet}: ${appliedRate.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+
+                {isEditingRate ? (
+                  <div className="travel-rate-edit-row">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      className="tabular-nums"
+                      value={rateDraft}
+                      onChange={e => setRateDraft(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const parsed = parseFloat(rateDraft);
+                          if (Number.isFinite(parsed) && parsed > 0) {
+                            setManualRate(Number(parsed.toFixed(2)));
+                          }
+                          setIsEditingRate(false);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setIsEditingRate(false);
+                        }
+                      }}
+                      placeholder="Cotización ARS"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="cat-tool-btn success"
+                      title="Aplicar cotización"
+                      onClick={() => {
+                        const parsed = parseFloat(rateDraft);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          setManualRate(Number(parsed.toFixed(2)));
+                        }
+                        setIsEditingRate(false);
+                      }}
+                    >
+                      <Check size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="cat-tool-btn"
+                      title="Cancelar"
+                      onClick={() => setIsEditingRate(false)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+                    {manualRate !== null && (
+                      <button
+                        type="button"
+                        className="cat-tool-btn"
+                        title="Volver a cotización automática"
+                        onClick={() => setManualRate(null)}
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="cat-tool-btn"
+                      title="Editar cotización manualmente"
+                      onClick={() => {
+                        setRateDraft(String(appliedRate));
+                        setIsEditingRate(true);
+                      }}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {!isSuscripcion && (
             <div className="form-group" style={{ marginBottom: '0.9rem' }}>
