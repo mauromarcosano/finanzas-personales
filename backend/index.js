@@ -652,6 +652,7 @@ const MODEL_CANDIDATES = [
   'gemini-2.5-flash',
   'gemini-flash-latest'
 ];
+const AUDIO_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 const parseGeminiJson = (rawText) => {
   if (!rawText || typeof rawText !== 'string') {
@@ -943,11 +944,38 @@ const downloadTelegramFileBase64 = async (fileId) => {
 };
 const downloadTelegramVoiceBase64 = downloadTelegramFileBase64;
 
+const normalizeAudioMime = (mimeType) =>
+  String(mimeType || 'audio/ogg').split(';')[0].trim().toLowerCase() || 'audio/ogg';
+
+const transcribeAudioWithGemini = async (base64Audio, rawMimeType = 'audio/ogg') => {
+  const cleanMime = normalizeAudioMime(rawMimeType);
+  try {
+    const model = genAI.getGenerativeModel({ model: AUDIO_TRANSCRIBE_MODEL });
+    const result = await model.generateContent([
+      { inlineData: { mimeType: cleanMime, data: base64Audio } }
+    ]);
+    const transcript = (result.response.text() || '').trim();
+    console.log(`🗣️ [Transcribe ${cleanMime}] -> "${transcript}"`);
+    return { transcript, error: null };
+  } catch (err) {
+    console.warn(`[Transcribe ${cleanMime}] ${AUDIO_TRANSCRIBE_MODEL} falló:`, err.message);
+    return { transcript: null, error: err.message };
+  }
+};
+
 // Categoriza y limpia la descripción cuando el usuario aclara de qué fue un gasto o transferencia
 const categorizarDetalleConIA = async (textoUsuario, gastoActual, voiceBase64 = null, userId = 1, voiceMimeType = 'audio/ogg') => {
+  const cleanMime = normalizeAudioMime(voiceMimeType);
+  let transcript = '';
+  if (voiceBase64) {
+    const tr = await transcribeAudioWithGemini(voiceBase64, cleanMime);
+    transcript = tr.transcript || '';
+  }
+  const effectiveText = [textoUsuario, transcript].filter(Boolean).join(' ').trim();
+
   const prompt = `El usuario está aclarando o editando un gasto ya registrado en su base de datos.
 Gasto actual: "${gastoActual.descripcion}" por $${parseFloat(gastoActual.monto || 0)}.
-Aclaración del usuario: ${textoUsuario ? `"${textoUsuario}"` : '(ver audio adjunto)'}.
+Aclaración del usuario: ${effectiveText ? `"${effectiveText}"` : '(ver audio adjunto)'}.
 
 TU TAREA:
 Devolvé ÚNICAMENTE un JSON válido (sin markdown ni \`\`\`) con:
@@ -961,8 +989,8 @@ Formato exacto:
   for (const modelName of MODEL_CANDIDATES) {
     try {
       const model = await getGeminiModel(modelName, userId);
-      const input = voiceBase64
-        ? [{ inlineData: { mimeType: voiceMimeType || 'audio/ogg', data: voiceBase64 } }, { text: prompt }]
+      const input = (voiceBase64 && !effectiveText)
+        ? [{ inlineData: { mimeType: cleanMime, data: voiceBase64 } }, { text: prompt }]
         : prompt;
       const result = await model.generateContent(input);
       const parsed = parseGeminiJson(result.response.text());
@@ -978,10 +1006,9 @@ Formato exacto:
     }
   }
 
-  if (textoUsuario && textoUsuario.trim()) {
-    const cleanDesc = textoUsuario.trim();
-    const descripcion = cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1);
-    const { categoria, subcategoria } = classifyExpenseCategory(cleanDesc);
+  if (effectiveText) {
+    const descripcion = effectiveText.charAt(0).toUpperCase() + effectiveText.slice(1);
+    const { categoria, subcategoria } = classifyExpenseCategory(effectiveText);
     return { descripcion, categoria, subcategoria };
   }
 
@@ -1617,7 +1644,7 @@ bot.on('message', async (msg) => {
 
       if (targetEdit) {
         let voiceBase64 = null;
-        const audioMime = (audioMsg && audioMsg.mime_type) || 'audio/ogg';
+        const audioMime = normalizeAudioMime(audioMsg?.mime_type);
         if (audioMsg) {
           bot.sendMessage(chatId, '🎙️ Procesando aclaración por audio...');
           voiceBase64 = await downloadTelegramVoiceBase64(audioMsg.file_id);
@@ -1635,12 +1662,46 @@ bot.on('message', async (msg) => {
     bot.sendChatAction(chatId, 'typing');
 
     let data = null;
+    let audioAiFailed = false;
 
     if (audioMsg) {
       await bot.sendMessage(chatId, '🎙️ Procesando audio...');
-      const audioMime = audioMsg.mime_type || 'audio/ogg';
+      const audioMime = normalizeAudioMime(audioMsg.mime_type);
       const base64Audio = await downloadTelegramFileBase64(audioMsg.file_id);
-      const audioPrompt = `Escuchá atentamente este audio en español rioplatense (Argentina)${caption ? `. Texto adjunto: "${caption}"` : ''}.
+
+      // Stage 1: Transcripción dedicada + parseo de texto (evita 503 de audio multimodal en modelos Flash)
+      const { transcript, error: transcribeErr } = await transcribeAudioWithGemini(base64Audio, audioMime);
+      const combinedSpeech = [transcript, caption].filter(Boolean).join('. ').trim();
+
+      if (combinedSpeech) {
+        for (const modelName of MODEL_CANDIDATES) {
+          try {
+            const dynamicModel = await getGeminiModel(modelName, userId);
+            const prompt = `Extrae los datos al JSON solicitado de esta transcripción de audio en español de Argentina: "${combinedSpeech}"`;
+            const geminiResult = await dynamicModel.generateContent(prompt);
+            data = parseGeminiJson(geminiResult.response.text());
+            if (data) {
+              if (transcript) data.transcripcion = transcript;
+              console.log(`✅ [Audio->Texto ${audioMime}] Procesado por ${modelName}:`, JSON.stringify(data));
+              break;
+            }
+          } catch (err) {
+            console.warn(`[Audio->Texto ${audioMime}] Modelo ${modelName} falló:`, err.message);
+          }
+        }
+
+        if (!data || data.error || !Array.isArray(data.gastos) || data.gastos.length === 0) {
+          const localFromSpeech = fallbackLocalParse(combinedSpeech);
+          if (localFromSpeech) {
+            data = { ...localFromSpeech, transcripcion: transcript || combinedSpeech };
+            console.log('⚡ [Audio] Recuperado por parser local desde transcripción:', JSON.stringify(data));
+          } else if (!data && transcript) {
+            data = { error: 'no_es_gasto', transcripcion: transcript };
+          }
+        }
+      } else {
+        // Stage 2: Fallback multimodal directo si la transcripción falló o quedó vacía
+        const audioPrompt = `Escuchá atentamente este audio en español rioplatense (Argentina)${caption ? `. Texto adjunto: "${caption}"` : ''}.
 Transcribí brevemente lo que dijo el usuario en "transcripcion" y extraé TODOS los gastos detectados en "gastos".
 Recordá los modismos argentinos: "luca/lucas" = 1000 (ej. "5 lucas" = 5000, "diez lucas" = 10000), "palo" = 1000000, "k" = 1000, "mangos/pesos" = ARS.
 Si no menciona ningún gasto o monto claro, devolvé {"transcripcion": "<lo que escuchaste>", "error": "no_es_gasto"}.
@@ -1661,33 +1722,40 @@ Devolvé ÚNICAMENTE JSON válido con esta estructura:
   ]
 }`;
 
-      for (const modelName of MODEL_CANDIDATES) {
-        try {
-          const dynamicModel = await getGeminiModel(modelName, userId);
-          const geminiResult = await dynamicModel.generateContent([
-            {
-              inlineData: {
-                mimeType: audioMime,
-                data: base64Audio
-              }
-            },
-            { text: audioPrompt }
-          ]);
-          data = parseGeminiJson(geminiResult.response.text());
-          if (data) {
-            console.log(`✅ [Audio ${audioMime}] Procesado por ${modelName}:`, JSON.stringify(data));
-            break;
+        let multimodalErrorCount = 0;
+        for (const modelName of MODEL_CANDIDATES) {
+          try {
+            const dynamicModel = await getGeminiModel(modelName, userId);
+            const geminiResult = await dynamicModel.generateContent([
+              {
+                inlineData: {
+                  mimeType: audioMime,
+                  data: base64Audio
+                }
+              },
+              { text: audioPrompt }
+            ]);
+            data = parseGeminiJson(geminiResult.response.text());
+            if (data) {
+              console.log(`✅ [Audio ${audioMime}] Procesado por ${modelName}:`, JSON.stringify(data));
+              break;
+            }
+          } catch (err) {
+            multimodalErrorCount += 1;
+            console.warn(`[Audio ${audioMime}] Modelo ${modelName} falló:`, err.message);
           }
-        } catch (err) {
-          console.warn(`[Audio ${audioMime}] Modelo ${modelName} falló:`, err.message);
         }
-      }
 
-      if (data?.transcripcion && (!Array.isArray(data.gastos) || data.gastos.length === 0)) {
-        const localFromSpeech = fallbackLocalParse(data.transcripcion);
-        if (localFromSpeech) {
-          data = { ...localFromSpeech, transcripcion: data.transcripcion };
-          console.log('⚡ [Audio] Recuperado por parser local desde transcripción:', JSON.stringify(data));
+        if (data?.transcripcion && (!Array.isArray(data.gastos) || data.gastos.length === 0)) {
+          const localFromSpeech = fallbackLocalParse(data.transcripcion);
+          if (localFromSpeech) {
+            data = { ...localFromSpeech, transcripcion: data.transcripcion };
+            console.log('⚡ [Audio] Recuperado por parser local desde transcripción:', JSON.stringify(data));
+          }
+        }
+
+        if (!data && transcribeErr && multimodalErrorCount === MODEL_CANDIDATES.length) {
+          audioAiFailed = true;
         }
       }
     } else if (photo) {
@@ -1818,6 +1886,13 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 
     if (!data || data.error) {
       if (audioMsg) {
+        if (audioAiFailed && !data?.transcripcion) {
+          return bot.sendMessage(
+            chatId,
+            '⚠️ <b>El servicio de audio de IA está temporalmente saturado.</b>\n\n💡 <i>Probá de nuevo en unos segundos o mandame el gasto escrito (ej: <code>8000 almuerzo</code>).</i>',
+            { parse_mode: 'HTML' }
+          );
+        }
         const heardHtml = data?.transcripcion
           ? `\n\n🗣️ <i>Escuché: "${escapeHtml(data.transcripcion)}"</i>`
           : '';
