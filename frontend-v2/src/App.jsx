@@ -58,6 +58,7 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('date_desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [mpStatus, setMpStatus] = useState({ loaded: false, configured: false, missing: [], connected: false, integration: null });
   const lastFetchRef = useRef(0);
 
   const openConfigTab = (tab = 'categorias') => {
@@ -235,6 +236,18 @@ function App() {
     }
   };
 
+  const fetchMpStatus = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/mercadopago/status`);
+      if (res.ok) {
+        const data = await res.json();
+        setMpStatus({ loaded: true, ...data });
+      }
+    } catch (error) {
+      console.error('Error fetching MP status:', error);
+    }
+  };
+
   const refreshAllData = async (manual = false, targetDate = currentDate) => {
     if (manual) setIsRefreshing(true);
     try {
@@ -258,6 +271,7 @@ function App() {
     fetchCurrentUser();
     refreshAllData(false, currentDate);
     fetchCategoriasConfig();
+    fetchMpStatus();
     refreshTravelRates(false);
 
     const handleVisibilityChange = () => {
@@ -278,6 +292,30 @@ function App() {
       clearInterval(interval);
     };
   }, [currentDate, isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const params = new URLSearchParams(window.location.search);
+    const mpResult = params.get('mp_status');
+    if (!mpResult) return;
+
+    setCurrentTab('conexiones');
+    if (mpResult === 'connected') {
+      toast.success('¡Mercado Pago vinculado con éxito!');
+      fetchMpStatus();
+      refreshAllData(false, currentDate);
+    } else if (mpResult === 'cancelled') {
+      toast.info('Vinculación de Mercado Pago cancelada');
+    } else if (mpResult === 'error') {
+      toast.error(params.get('mp_reason') || 'Error al vincular Mercado Pago');
+    }
+
+    params.delete('mp_status');
+    params.delete('mp_reason');
+    const cleanSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, [isAuthenticated]);
 
   const displayGastos = useMemo(() => {
     return gastos;
@@ -572,6 +610,7 @@ function App() {
   const connectedCount =
     (currentUser?.telegram_linked ? 1 : 0) +
     (currentUser?.webhook_token ? 1 : 0) +
+    (mpStatus?.connected ? 1 : 0) +
     (tarjetas.length > 0 ? 1 : 0) +
     (travelConfig?.enabled ? 1 : 0);
 
@@ -738,6 +777,8 @@ function App() {
           tarjetas={tarjetas}
           gastos={displayGastos}
           travelConfig={travelConfig}
+          mpStatus={mpStatus}
+          onRefreshMpStatus={fetchMpStatus}
           onOpenTravelMode={() => {
             refreshTravelRates(false);
             setIsTravelModalOpen(true);
@@ -890,6 +931,9 @@ function App() {
           currentUser={currentUser}
           setCurrentUser={setCurrentUser}
           initialTab={configInitialTab}
+          mpStatus={mpStatus}
+          onRefreshMpStatus={fetchMpStatus}
+          onRefreshData={() => refreshAllData(false)}
         />
       )}
 

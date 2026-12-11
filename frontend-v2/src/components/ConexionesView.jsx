@@ -10,12 +10,15 @@ import {
   Wallet,
   CheckCircle2,
   KeyRound,
-  AlertCircle
+  AlertCircle,
+  AlertTriangle,
+  ExternalLink
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { API_BASE } from '../config';
+import { API_BASE, MP_CONFIG } from '../config';
 import { getCurrencyMeta } from '../services/currencyService';
 import { getExpenseVisual, formatRelativeExpenseDate } from '../utils/expenseVisuals';
+import BankBadge from './BankBadge';
 
 export default function ConexionesView({
   currentUser,
@@ -23,6 +26,8 @@ export default function ConexionesView({
   tarjetas = [],
   gastos = [],
   travelConfig,
+  mpStatus,
+  onRefreshMpStatus,
   onOpenTravelMode,
   onOpenTarjetas,
   onRefreshData,
@@ -33,10 +38,14 @@ export default function ConexionesView({
   const [linkCodeData, setLinkCodeData] = useState(null);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [regeneratingWebhook, setRegeneratingWebhook] = useState(false);
+  const [mpBusy, setMpBusy] = useState(false);
+  const [mpSyncing, setMpSyncing] = useState(false);
+  const [mpConfigWarning, setMpConfigWarning] = useState(null);
 
   const connectedCount =
     (currentUser?.telegram_linked ? 1 : 0) +
     (currentUser?.webhook_token ? 1 : 0) +
+    (mpStatus?.connected ? 1 : 0) +
     (tarjetas.length > 0 ? 1 : 0) +
     (travelConfig?.enabled ? 1 : 0);
 
@@ -46,6 +55,77 @@ export default function ConexionesView({
   const copyText = (txt, label = 'Copiado') => {
     if (!txt) return;
     navigator.clipboard?.writeText(txt).then(() => toast.success(label)).catch(() => {});
+  };
+
+  const handleLinkMercadoPago = async () => {
+    setMpBusy(true);
+    setMpConfigWarning(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/mercadopago/authorize`);
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        toast.error(data.error || 'No se pudo iniciar la vinculación con Mercado Pago');
+        return;
+      }
+
+      if (!data.configured || !data.authUrl) {
+        setMpConfigWarning({
+          message: data.message || 'Falta configurar MP_CLIENT_ID y MP_CLIENT_SECRET.',
+          missing: data.missing || ['MP_CLIENT_ID', 'MP_CLIENT_SECRET'],
+          redirectUri: data.redirectUri || MP_CONFIG.redirectUri
+        });
+        return;
+      }
+
+      window.location.href = data.authUrl;
+    } catch (e) {
+      toast.error('Error de conexión con el servidor');
+    } finally {
+      setMpBusy(false);
+    }
+  };
+
+  const handleSyncMercadoPago = async () => {
+    setMpSyncing(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/mercadopago/sync`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Error sincronizando Mercado Pago');
+        return;
+      }
+      if (data.importedCount > 0) {
+        toast.success(`${data.importedCount} ${data.importedCount === 1 ? 'gasto importado' : 'gastos importados'} de Mercado Pago`);
+      } else {
+        toast.success('Todo al día · Sin movimientos nuevos en Mercado Pago');
+      }
+      if (onRefreshMpStatus) await onRefreshMpStatus();
+      if (onRefreshData) await onRefreshData();
+    } catch (e) {
+      toast.error('Error de conexión al sincronizar');
+    } finally {
+      setMpSyncing(false);
+    }
+  };
+
+  const handleDisconnectMercadoPago = async () => {
+    if (!window.confirm('¿Desvincular tu cuenta de Mercado Pago? Tus gastos ya importados se mantienen.')) return;
+    setMpBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/mercadopago/disconnect`, { method: 'DELETE' });
+      if (res.ok) {
+        toast.success('Mercado Pago desvinculado');
+        setMpConfigWarning(null);
+        if (onRefreshMpStatus) await onRefreshMpStatus();
+      } else {
+        toast.error('No se pudo desvincular Mercado Pago');
+      }
+    } catch (e) {
+      toast.error('Error de conexión');
+    } finally {
+      setMpBusy(false);
+    }
   };
 
   const handleGenerateTelegramCode = async () => {
@@ -97,6 +177,16 @@ export default function ConexionesView({
     }
   };
 
+  const mpInfo = mpStatus?.integration || null;
+  const mpLastSyncLabel = mpInfo?.last_sync_at
+    ? new Date(mpInfo.last_sync_at).toLocaleString('es-AR', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+    : 'Nunca sincronizado';
+
   return (
     <div className="ios-view-stack">
       {/* 1. Sincronización automática */}
@@ -111,14 +201,31 @@ export default function ConexionesView({
           </span>
         </div>
 
-        <div className="conn-grid-3">
+        <div className="conn-grid-4">
+          <button
+            type="button"
+            className="conn-tile"
+            onClick={mpStatus?.connected ? handleSyncMercadoPago : handleLinkMercadoPago}
+          >
+            <div className="conn-tile-top">
+              <span className="conn-tile-icon" style={{ background: 'rgba(0, 158, 227, 0.14)', color: '#009EE3' }}>
+                <BankBadge banco="mercadopago" size={20} />
+              </span>
+              {mpStatus?.connected && <RefreshCw size={13} className={`conn-sync-dot ${mpSyncing ? 'spin' : ''}`} />}
+            </div>
+            <div className="conn-tile-name">Mercado Pago</div>
+            <div className="conn-tile-sub">
+              {mpStatus?.connected ? 'OAuth activo' : 'Sin vincular'}
+            </div>
+          </button>
+
           <button
             type="button"
             className={`conn-tile ${showWebhookPanel ? 'selected' : ''}`}
             onClick={() => setShowWebhookPanel(prev => !prev)}
           >
             <div className="conn-tile-top">
-              <span className="conn-tile-icon" style={{ background: 'rgba(14, 165, 233, 0.14)', color: '#0284C7' }}>
+              <span className="conn-tile-icon" style={{ background: 'rgba(238, 49, 88, 0.14)', color: '#EE3158' }}>
                 <Wallet size={17} />
               </span>
               {currentUser?.webhook_token && <RefreshCw size={13} className="conn-sync-dot" />}
@@ -218,7 +325,98 @@ export default function ConexionesView({
         )}
       </section>
 
-      {/* 2. Featured Telegram Bot Card */}
+      {/* 2. Featured Mercado Pago OAuth Card */}
+      <section className={`conn-mp-card ${mpStatus?.connected ? 'linked' : ''}`}>
+        <div className="conn-mp-top">
+          <div className="conn-mp-badge">
+            <BankBadge banco="mercadopago" size={26} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span className="conn-mp-title">Mercado Pago</span>
+              {mpStatus?.connected && (
+                <span className="conn-connected-pill">
+                  <CheckCircle2 size={12} /> Conectado
+                </span>
+              )}
+            </div>
+            {mpStatus?.connected ? (
+              <div className="conn-mp-meta">
+                <span>{mpInfo?.mp_email || mpInfo?.mp_nickname || `ID ${mpInfo?.mp_user_id}`}</span>
+                <span style={{ color: 'var(--text-muted)' }}> · Sync: {mpLastSyncLabel}</span>
+              </div>
+            ) : (
+              <div className="conn-mp-meta">
+                Importá automáticamente tus pagos con QR y transferencias salientes
+              </div>
+            )}
+          </div>
+        </div>
+
+        {mpStatus?.connected ? (
+          <div className="conn-mp-actions">
+            <button
+              type="button"
+              className="primary"
+              style={{ flex: 1, height: '40px', borderRadius: '11px' }}
+              onClick={handleSyncMercadoPago}
+              disabled={mpSyncing || mpBusy}
+            >
+              <RefreshCw size={14} className={mpSyncing ? 'spin' : ''} />
+              <span>{mpSyncing ? 'Sincronizando...' : 'Sincronizar ahora'}</span>
+            </button>
+            <button
+              type="button"
+              className="danger-ghost"
+              style={{ height: '40px', borderRadius: '11px' }}
+              onClick={handleDisconnectMercadoPago}
+              disabled={mpBusy || mpSyncing}
+            >
+              <Unlink size={14} />
+              <span>Desvincular</span>
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+            <button
+              type="button"
+              className="primary"
+              style={{ width: '100%', height: '42px', borderRadius: '11px' }}
+              onClick={handleLinkMercadoPago}
+              disabled={mpBusy}
+            >
+              <ExternalLink size={15} />
+              <span>{mpBusy ? 'Preparando autorización...' : 'Vincular Mercado Pago'}</span>
+            </button>
+
+            {mpConfigWarning && (
+              <div className="conn-mp-notice">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600, marginBottom: '0.25rem' }}>
+                  <AlertTriangle size={14} /> Faltan credenciales de Mercado Pago
+                </div>
+                <div style={{ fontSize: '0.73rem', lineHeight: 1.4, color: 'var(--text-secondary)' }}>
+                  Cargá en Render las variables <code>{(mpConfigWarning.missing || []).join(', ')}</code> y configurá en tu app de Mercado Pago Developers la URL de redirección:
+                  <div style={{ marginTop: '0.35rem', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <code className="conn-code-cmd" style={{ fontSize: '0.68rem', wordBreak: 'break-all' }}>
+                      {mpConfigWarning.redirectUri}
+                    </code>
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ height: '26px', padding: '0 0.5rem', fontSize: '0.7rem' }}
+                      onClick={() => copyText(mpConfigWarning.redirectUri, 'Callback URL copiada')}
+                    >
+                      <Copy size={11} /> Copiar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Featured Telegram Bot Card */}
       <section className={`conn-telegram-card ${currentUser?.telegram_linked ? 'linked' : ''}`}>
         <div className="conn-telegram-top">
           <div className="conn-telegram-badge">
@@ -284,7 +482,7 @@ export default function ConexionesView({
         )}
       </section>
 
-      {/* 3. Últimos registros */}
+      {/* 4. Últimos registros */}
       <section className="ios-card">
         <div className="ios-card-head" style={{ marginBottom: '0.6rem' }}>
           <h2 className="ios-section-title">Últimos registros recientes</h2>
@@ -322,8 +520,13 @@ export default function ConexionesView({
                       )}
                     </div>
                     <div className="ios-movement-sub">
-                      {(g.categoria || 'Otros').replace(/_/g, ' ')}
-                      {g.subcategoria && g.subcategoria !== 'Otros' ? ` · ${g.subcategoria.replace(/_/g, ' ')}` : ''}
+                      {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
+                        <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
+                      )}
+                      <span>
+                        {(g.categoria || 'Otros').replace(/_/g, ' ')}
+                        {g.subcategoria && g.subcategoria !== 'Otros' ? ` · ${g.subcategoria.replace(/_/g, ' ')}` : ''}
+                      </span>
                     </div>
                   </div>
                   <div className="ios-movement-right tabular-nums">

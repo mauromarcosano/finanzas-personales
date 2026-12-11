@@ -356,6 +356,26 @@ const initDB = async () => {
     await pool.query('ALTER TABLE presupuestos DROP CONSTRAINT IF EXISTS presupuestos_pkey;');
     await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_presupuestos_user_cat ON presupuestos(user_id, categoria);');
 
+    // Mercado Pago OAuth integrations e idempotencia/origen en gastos
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS mp_integrations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        mp_user_id BIGINT NOT NULL,
+        mp_nickname TEXT,
+        mp_email TEXT,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        last_sync_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query('ALTER TABLE gastos ADD COLUMN IF NOT EXISTS external_id TEXT;');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_gastos_external_id ON gastos(external_id);');
+    await pool.query("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS origen VARCHAR(30) DEFAULT 'manual';");
+
     dbReady = true;
     await refreshRemindersCache().catch(() => {});
     console.log('✅ Base de datos inicializada: esquema multi-usuario listo.');
@@ -403,6 +423,12 @@ const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } =
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
 const cotizacionesRouter = require('./routes/cotizaciones');
 const { getCachedTravelRatesPayload, resolveTravelRate } = cotizacionesRouter;
+const {
+  router: mercadopagoRouter,
+  setMpDependencies,
+  getMpConfig,
+  syncAllMercadoPagoIntegrations
+} = require('./routes/mercadopago');
 const jwt = require('jsonwebtoken');
 
 let remindersCache = [];
@@ -478,13 +504,18 @@ app.use('/api/cotizaciones', cotizacionesRouter);
 
 // Middleware de autenticación global para /api/*
 app.use('/api', (req, res, next) => {
-  // Excluir rutas públicas: auth inicial, webhook de Telegram y webhooks externos (tienen su propia validación)
-  if (PUBLIC_AUTH_PATHS.has(req.path) || req.path === '/telegram-webhook' || req.path.startsWith('/webhooks/')) {
+  // Excluir rutas públicas: auth inicial, webhook de Telegram, webhooks externos y callback OAuth MP (validado con JWT state)
+  if (
+    PUBLIC_AUTH_PATHS.has(req.path) ||
+    req.path === '/telegram-webhook' ||
+    req.path === '/mercadopago/callback' ||
+    req.path.startsWith('/webhooks/')
+  ) {
     return next();
   }
 
-  // Permitir ejecución de recordatorio mediante CRON_SECRET opcional
-  if (req.path === '/recordatorio/ejecutar' && process.env.CRON_SECRET) {
+  // Permitir ejecución de recordatorio o sync masivo MP mediante CRON_SECRET opcional
+  if ((req.path === '/recordatorio/ejecutar' || req.path === '/mercadopago/sync-all') && process.env.CRON_SECRET) {
     const cronSecret = req.headers['x-cron-secret'] || (req.query && req.query.secret);
     if (typeof cronSecret === 'string' && safeSecretMatch(cronSecret.trim(), process.env.CRON_SECRET.trim())) {
       return next();
@@ -522,6 +553,7 @@ app.use('/api/categorias', categoriasRouter);
 app.use('/api/recordatorio', recordatorioRouter);
 app.use('/api/webhooks', webhooksRouter);
 app.use('/api/presupuestos', presupuestosRouter);
+app.use('/api/mercadopago', mercadopagoRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -2044,8 +2076,8 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
           : fRaw;
 
         const q = `
-          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12)
+          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje, origen)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12, 'telegram')
           RETURNING *;
         `;
         const resIns = await pool.query(q, [
@@ -2178,8 +2210,8 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
     }
 
     const query = `
-      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12, $13)
+      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje, origen)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12, $13, 'telegram')
       RETURNING *;
     `;
     const values = [
@@ -2345,6 +2377,14 @@ setUalaDependencies({
   getBot: () => bot,
   ensureDBReady,
   onGastoCreated: triggerBudgetCheck
+});
+
+setMpDependencies({
+  pool,
+  jwtSecret: JWT_SECRET,
+  appendGastoToSheets,
+  onGastoCreated: triggerBudgetCheck,
+  ensureDBReady
 });
 
 // Respuestas a botones de Telegram (Inline Keyboard Callbacks)
@@ -2624,5 +2664,17 @@ cron.schedule('* * * * *', async () => {
     }
   } catch (err) {
     console.error('Error en cron de recordatorio:', err);
+  }
+});
+
+// Sincronización periódica automática de cuentas de Mercado Pago vinculadas (cada 30 min)
+cron.schedule('*/30 * * * *', async () => {
+  try {
+    if (!dbReady) return;
+    const cfg = getMpConfig();
+    if (!cfg.configured) return;
+    await syncAllMercadoPagoIntegrations();
+  } catch (err) {
+    console.error('Error en cron de Mercado Pago:', err);
   }
 });

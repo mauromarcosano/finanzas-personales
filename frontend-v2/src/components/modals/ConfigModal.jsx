@@ -37,7 +37,10 @@ export default function ConfigModal({
   setCategorias,
   currentUser,
   setCurrentUser,
-  initialTab = 'categorias'
+  initialTab = 'categorias',
+  mpStatus,
+  onRefreshMpStatus,
+  onRefreshData
 }) {
   const [activeTab, setActiveTab] = useState(initialTab || 'categorias');
 
@@ -962,6 +965,81 @@ export default function ConfigModal({
                   </button>
                 </div>
               )}
+            </div>
+
+            {/* Mercado Pago (OAuth 2.0) */}
+            <div style={{ padding: '0.9rem 1rem', borderRadius: '10px', background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                    Mercado Pago (OAuth)
+                    {mpStatus?.connected && (
+                      <span className="conn-connected-pill">Conectado</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                    {mpStatus?.connected
+                      ? `${mpStatus.integration?.mp_email || mpStatus.integration?.mp_nickname || 'Cuenta vinculada'}`
+                      : 'Importá automáticamente tus pagos con QR y transferencias salientes.'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  {mpStatus?.connected ? (
+                    <>
+                      <button
+                        type="button"
+                        className="secondary"
+                        style={{ height: '31px', fontSize: '0.76rem' }}
+                        onClick={async () => {
+                          const r = await fetch(`${API_BASE}/api/mercadopago/sync`, { method: 'POST' });
+                          const d = await r.json().catch(() => ({}));
+                          if (r.ok) {
+                            toast.success(d.importedCount > 0 ? `${d.importedCount} gastos importados` : 'Todo al día');
+                            if (onRefreshMpStatus) onRefreshMpStatus();
+                            if (onRefreshData) onRefreshData();
+                          } else {
+                            toast.error(d.error || 'Error sincronizando');
+                          }
+                        }}
+                      >
+                        <RefreshCw size={12} /> Sincronizar
+                      </button>
+                      <button
+                        type="button"
+                        className="danger-ghost"
+                        style={{ height: '31px', fontSize: '0.76rem' }}
+                        onClick={async () => {
+                          if (!window.confirm('¿Desvincular Mercado Pago?')) return;
+                          const r = await fetch(`${API_BASE}/api/mercadopago/disconnect`, { method: 'DELETE' });
+                          if (r.ok) {
+                            toast.success('Mercado Pago desvinculado');
+                            if (onRefreshMpStatus) onRefreshMpStatus();
+                          }
+                        }}
+                      >
+                        <Unlink size={13} /> Desvincular
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ height: '31px', fontSize: '0.76rem' }}
+                      onClick={async () => {
+                        const r = await fetch(`${API_BASE}/api/mercadopago/authorize`);
+                        const d = await r.json().catch(() => ({}));
+                        if (d.configured && d.authUrl) {
+                          window.location.href = d.authUrl;
+                        } else {
+                          toast.info(d.message || 'Faltan configurar MP_CLIENT_ID y MP_CLIENT_SECRET en el servidor.');
+                        }
+                      }}
+                    >
+                      Vincular Mercado Pago
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Webhook Ualá / Gmail personal */}

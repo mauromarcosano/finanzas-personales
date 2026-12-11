@@ -363,6 +363,7 @@ const Dashboard = ({
               <option value="Todos">Pago: Todos</option>
               <option value="Debito_Efectivo">Débito / Efectivo</option>
               <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
+              <option value="Mercado Pago">Mercado Pago</option>
             </select>
 
             <select
@@ -457,6 +458,12 @@ const Dashboard = ({
                         g.tarjeta_banco
                           ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={13} />
                           : <CreditCard size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
+                      )}
+                      {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
+                        <>
+                          <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
+                          <span className="mp-origin-badge">MP</span>
+                        </>
                       )}
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {catText}{subText}

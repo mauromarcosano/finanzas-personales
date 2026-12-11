@@ -4787,3 +4787,107 @@ button.icon-btn.compact {
   border-color: var(--primary);
   color: #FFFFFF;
 }
+
+
+/* ========================================================
+   Mercado Pago Integration Card & Origin Badges
+   ======================================================== */
+.conn-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+@media (max-width: 640px) {
+  .conn-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+}
+
+.conn-mp-card {
+  background: var(--bg-surface);
+  border: 1px solid rgba(0, 158, 227, 0.32);
+  border-radius: 18px;
+  padding: 1.05rem 1.1rem;
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.conn-mp-card.linked {
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.conn-mp-top {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.conn-mp-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: rgba(0, 158, 227, 0.14);
+  border: 1px solid rgba(0, 158, 227, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.conn-mp-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.conn-mp-meta {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  margin-top: 0.14rem;
+  line-height: 1.35;
+}
+
+.conn-connected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  color: #10B981;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.conn-mp-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.conn-mp-notice {
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: var(--text-main);
+  font-size: 0.78rem;
+}
+
+.mp-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04rem 0.34rem;
+  border-radius: 5px;
+  background: rgba(0, 158, 227, 0.12);
+  color: #0284C7;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
