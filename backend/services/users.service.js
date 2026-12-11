@@ -59,7 +59,7 @@ const getUserByChatId = async (pool, chatId) => {
   const numId = Number(chatId);
   if (!pool || !numId || Number.isNaN(numId)) return null;
   const res = await pool.query(
-    `SELECT id, username, display_name, role, theme, telegram_chat_id, webhook_token, google_sheet_id
+    `SELECT id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, google_sheet_id
      FROM users
      WHERE telegram_chat_id = $1
      LIMIT 1;`,
@@ -78,7 +78,7 @@ const getUserByWebhookSecret = async (pool, secret) => {
 
   if (pool && typeof pool.query === 'function') {
     const res = await pool.query(
-      `SELECT id, username, display_name, role, theme, telegram_chat_id, webhook_token, google_sheet_id
+      `SELECT id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, google_sheet_id
        FROM users
        WHERE webhook_token = $1
        LIMIT 1;`,
@@ -93,7 +93,7 @@ const getUserByWebhookSecret = async (pool, secret) => {
   if (envSecret && envSecret.trim() && safeTimingEqual(trimmed, envSecret.trim())) {
     if (pool && typeof pool.query === 'function') {
       const adminRes = await pool.query(
-        `SELECT id, username, display_name, role, theme, telegram_chat_id, webhook_token, google_sheet_id
+        `SELECT id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, google_sheet_id
          FROM users
          ORDER BY id ASC
          LIMIT 1;`
@@ -106,6 +106,7 @@ const getUserByWebhookSecret = async (pool, secret) => {
       display_name: 'Mauro',
       role: 'admin',
       theme: 'zinc-dark',
+      travel_config: null,
       telegram_chat_id: null,
       webhook_token: trimmed,
       google_sheet_id: process.env.GOOGLE_SHEETS_SPREADSHEET_ID || null

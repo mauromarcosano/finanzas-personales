@@ -402,6 +402,7 @@ const { router: authRouter, JWT_SECRET, setOnUsersChanged } = require('./routes/
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
 const cotizacionesRouter = require('./routes/cotizaciones');
+const { getCachedTravelRatesPayload, resolveTravelRate } = cotizacionesRouter;
 const jwt = require('jsonwebtoken');
 
 let remindersCache = [];
@@ -1096,6 +1097,85 @@ const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario
   );
 };
 
+const TRAVEL_CURRENCY_META = {
+  ARS: { flag: '🇦🇷', symbol: '$', label: 'Pesos' },
+  BRL: { flag: '🇧🇷', symbol: 'R$', label: 'Reales' },
+  USD: { flag: '🇺🇸', symbol: 'US$', label: 'Dólares' },
+  EUR: { flag: '🇪🇺', symbol: '€', label: 'Euros' }
+};
+
+const detectTravelWalletFromText = (rawText = '', defaultWallet = 'ARQ') => {
+  const t = String(rawText || '').toLowerCase();
+  if (/\b(mercado\s*pago|mp)\b/.test(t)) return 'Mercado Pago';
+  if (/\bcocos\b/.test(t)) return 'Cocos';
+  if (/\bbelo\b/.test(t)) return 'Belo';
+  if (/\blemon\b/.test(t)) return 'Lemon';
+  if (/\bfiwind\b/.test(t)) return 'Fiwind';
+  if (/\bprex\b/.test(t)) return 'Prex';
+  if (/\befectivo\b/.test(t)) return 'Efectivo';
+  if (/\b(tarjeta|credito|crédito|visa|master|tc)\b/.test(t)) return 'Tarjeta';
+  if (/\barq\b/.test(t)) return 'ARQ';
+  return defaultWallet || 'ARQ';
+};
+
+const resolveBotTravelConversion = async (item, userTravelConfig, rawText = '', ratesPayloadCache = null) => {
+  const montoNum = parseFloat(item?.monto);
+  if (!userTravelConfig || !userTravelConfig.enabled || !Number.isFinite(montoNum) || montoNum <= 0) {
+    return {
+      monedaOrigen: 'ARS',
+      montoOrigen: null,
+      cotizacionAplicada: null,
+      billeteraViaje: null,
+      montoArs: montoNum,
+      isForeign: false,
+      isCardWallet: false,
+      ratesPayload: ratesPayloadCache
+    };
+  }
+
+  const combinedCtx = `${rawText || ''} ${item?.descripcion || ''}`.trim();
+  const explicitArs =
+    String(item?.moneda || '').toUpperCase() === 'ARS' ||
+    /\b(ars|pesos?\s+argentin[oa]s?)\b/i.test(combinedCtx);
+
+  if (explicitArs) {
+    return {
+      monedaOrigen: 'ARS',
+      montoOrigen: null,
+      cotizacionAplicada: null,
+      billeteraViaje: null,
+      montoArs: montoNum,
+      isForeign: false,
+      isCardWallet: false,
+      ratesPayload: ratesPayloadCache
+    };
+  }
+
+  let monedaOrigen = String(item?.moneda || userTravelConfig.currency || 'BRL').toUpperCase();
+  if (!['BRL', 'USD', 'EUR'].includes(monedaOrigen)) {
+    monedaOrigen = String(userTravelConfig.currency || 'BRL').toUpperCase();
+    if (!['BRL', 'USD', 'EUR'].includes(monedaOrigen)) monedaOrigen = 'BRL';
+  }
+
+  const billeteraViaje = detectTravelWalletFromText(combinedCtx, userTravelConfig.wallet || 'ARQ');
+  const ratesPayload = ratesPayloadCache || await getCachedTravelRatesPayload(false);
+  const rate = resolveTravelRate(ratesPayload, monedaOrigen, billeteraViaje);
+  const montoOrigen = Number(montoNum.toFixed(2));
+  const cotizacionAplicada = Number(rate.toFixed(2));
+  const montoArs = Number((montoOrigen * cotizacionAplicada).toFixed(2));
+
+  return {
+    monedaOrigen,
+    montoOrigen,
+    cotizacionAplicada,
+    billeteraViaje,
+    montoArs,
+    isForeign: true,
+    isCardWallet: billeteraViaje === 'Tarjeta',
+    ratesPayload
+  };
+};
+
 const resolveTelegramUser = async (chatId) => {
   const numId = Number(chatId);
   if (!numId || Number.isNaN(numId)) return null;
@@ -1111,7 +1191,7 @@ const resolveTelegramUser = async (chatId) => {
       if (adminRes.rows.length > 0 && !adminRes.rows[0].telegram_chat_id) {
         const upd = await pool.query(
           `UPDATE users SET telegram_chat_id = $1 WHERE id = $2
-           RETURNING id, username, display_name, role, theme, telegram_chat_id, webhook_token, google_sheet_id;`,
+           RETURNING id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, google_sheet_id;`,
           [numId, adminRes.rows[0].id]
         );
         await refreshRemindersCache().catch(() => {});
@@ -1661,6 +1741,12 @@ bot.on('message', async (msg) => {
   try {
     bot.sendChatAction(chatId, 'typing');
 
+    const userTravelConfig = tgUser.travel_config && tgUser.travel_config.enabled ? tgUser.travel_config : null;
+    const travelCurrency = (userTravelConfig?.currency || 'BRL').toUpperCase();
+    const travelPromptHint = userTravelConfig
+      ? ` MODO VIAJE ACTIVO (${travelCurrency}): el usuario está de viaje, así que preservá decimales (ej. 45.50 o "50 reales" -> monto: 50) y agregá "moneda": "${travelCurrency}" en cada gasto (usá "moneda": "ARS" SOLO si aclara explícitamente pesos argentinos / ARS).`
+      : '';
+
     let data = null;
     let audioAiFailed = false;
 
@@ -1677,7 +1763,7 @@ bot.on('message', async (msg) => {
         for (const modelName of MODEL_CANDIDATES) {
           try {
             const dynamicModel = await getGeminiModel(modelName, userId);
-            const prompt = `Extrae los datos al JSON solicitado de esta transcripción de audio en español de Argentina: "${combinedSpeech}"`;
+            const prompt = `Extrae los datos al JSON solicitado de esta transcripción de audio en español de Argentina: "${combinedSpeech}"${travelPromptHint}`;
             const geminiResult = await dynamicModel.generateContent(prompt);
             data = parseGeminiJson(geminiResult.response.text());
             if (data) {
@@ -1701,7 +1787,7 @@ bot.on('message', async (msg) => {
         }
       } else {
         // Stage 2: Fallback multimodal directo si la transcripción falló o quedó vacía
-        const audioPrompt = `Escuchá atentamente este audio en español rioplatense (Argentina)${caption ? `. Texto adjunto: "${caption}"` : ''}.
+        const audioPrompt = `Escuchá atentamente este audio en español rioplatense (Argentina)${caption ? `. Texto adjunto: "${caption}"` : ''}.${travelPromptHint}
 Transcribí brevemente lo que dijo el usuario en "transcripcion" y extraé TODOS los gastos detectados en "gastos".
 Recordá los modismos argentinos: "luca/lucas" = 1000 (ej. "5 lucas" = 5000, "diez lucas" = 10000), "palo" = 1000000, "k" = 1000, "mangos/pesos" = ARS.
 Si no menciona ningún gasto o monto claro, devolvé {"transcripcion": "<lo que escuchaste>", "error": "no_es_gasto"}.
@@ -1762,7 +1848,7 @@ Devolvé ÚNICAMENTE JSON válido con esta estructura:
       await bot.sendMessage(chatId, '🧾 Analizando ticket...');
       const base64Img = await downloadTelegramFileBase64(photo.file_id);
       const captionHint = caption ? ` Comentario del usuario sobre la foto: "${caption}".` : '';
-      const photoPrompt = `Analizá esta foto de un ticket, factura, pago QR o comprobante de compra/transferencia en Argentina.${captionHint}
+      const photoPrompt = `Analizá esta foto de un ticket, factura, pago QR o comprobante de compra/transferencia en Argentina.${captionHint}${travelPromptHint}
 Extraé el gasto al JSON solicitado usando el TOTAL FINAL abonado.
 Reglas clave:
 - Si el comprobante corresponde claramente a un INGRESO o transferencia RECIBIDA a favor del usuario (ej. "Recibiste", "Te transfirieron", "Transferencia recibida"), devolvé {"error":"es_ingreso"}.
@@ -1816,7 +1902,7 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       await bot.sendMessage(chatId, isPdf ? '📄 Analizando comprobante PDF...' : '🧾 Analizando comprobante...');
       const base64Doc = await downloadTelegramFileBase64(document.file_id);
       const captionHint = caption ? ` Comentario del usuario: "${caption}".` : '';
-      const docPrompt = `Analizá este archivo ${isPdf ? 'PDF' : 'de imagen'} de un comprobante de pago, transferencia enviada, pago QR, ticket o factura en Argentina (por ejemplo Ualá, Mercado Pago, bancos argentinos).${captionHint}
+      const docPrompt = `Analizá este archivo ${isPdf ? 'PDF' : 'de imagen'} de un comprobante de pago, transferencia enviada, pago QR, ticket o factura en Argentina (por ejemplo Ualá, Mercado Pago, bancos argentinos).${captionHint}${travelPromptHint}
 Extraé el gasto real al JSON solicitado usando el MONTO TOTAL abonado/transferido.
 Reglas clave:
 - Si el comprobante corresponde claramente a un INGRESO o transferencia RECIBIDA a favor del usuario ("Recibiste", "Te transfirieron", "Transferencia recibida", "Acreditación"), devolvé {"error":"es_ingreso"}.
@@ -1854,7 +1940,7 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       for (const modelName of MODEL_CANDIDATES) {
         try {
           const dynamicModel = await getGeminiModel(modelName, userId);
-          const prompt = `Extrae los datos al JSON solicitado: "${text}"`;
+          const prompt = `Extrae los datos al JSON solicitado: "${text}"${travelPromptHint}`;
           const geminiResult = await dynamicModel.generateContent(prompt);
           data = parseGeminiJson(geminiResult.response.text());
           if (data) {
@@ -1927,6 +2013,9 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       return bot.sendMessage(chatId, '⚠️ <b>No pude identificar el monto en tu mensaje.</b>\n\n💡 <i>Asegurate de incluir el número (ej: <code>50k arreglo caño</code> o <code>50000 arreglo caño</code>).</i>', { parse_mode: 'HTML' });
     }
 
+    const rawUserMessageText = [text, caption, data?.transcripcion].filter(Boolean).join(' ').trim();
+    let cachedBotRates = null;
+
     // Caso A: Múltiples gastos detectados en un solo mensaje
     if (items.length > 1) {
       let totalBatch = 0;
@@ -1934,25 +2023,45 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
       const lines = [];
 
       for (const item of items) {
-        const montoNum = parseFloat(item.monto);
-        if (isNaN(montoNum) || montoNum <= 0) continue;
+        const montoRaw = parseFloat(item.monto);
+        if (isNaN(montoRaw) || montoRaw <= 0) continue;
+
+        const conv = await resolveBotTravelConversion(item, userTravelConfig, rawUserMessageText, cachedBotRates);
+        cachedBotRates = conv.ratesPayload;
+        const montoNum = conv.montoArs;
         totalBatch += montoNum;
 
         const desc = (item.descripcion || 'Gasto').trim();
         const cat = item.categoria || 'Otros';
         const sub = item.subcategoria || 'Otros';
-        const metodo = item.metodo_pago || 'Debito_Efectivo';
+        let metodo = item.metodo_pago || 'Debito_Efectivo';
+        if (conv.isForeign && conv.isCardWallet && metodo === 'Debito_Efectivo') {
+          metodo = 'Tarjeta_Credito';
+        }
         const fRaw = item.fecha || null;
         const f = (fRaw && /^\d{4}-\d{2}-\d{2}$/.test(String(fRaw).trim()))
           ? new Date(`${String(fRaw).trim()}T12:00:00-03:00`).toISOString()
           : fRaw;
 
         const q = `
-          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12)
           RETURNING *;
         `;
-        const resIns = await pool.query(q, [userId, chatId, montoNum, desc, cat, sub, metodo, f]);
+        const resIns = await pool.query(q, [
+          userId,
+          chatId,
+          montoNum,
+          desc,
+          cat,
+          sub,
+          metodo,
+          f,
+          conv.monedaOrigen,
+          conv.montoOrigen,
+          conv.cotizacionAplicada,
+          conv.billeteraViaje
+        ]);
         const row = resIns.rows[0];
         insertedIds.push(row.id);
         appendGastoToSheets(row, tgUser.google_sheet_id || null);
@@ -1960,7 +2069,12 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 
         const emoji = getCategoryEmoji(cat);
         const iconoPago = metodo === 'Tarjeta_Credito' ? '💳' : '💵';
-        lines.push(`• ${emoji} <b>${desc}:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ${iconoPago} (<i>${cat.replace(/_/g, ' ')}</i>)`);
+        if (conv.isForeign) {
+          const tMeta = TRAVEL_CURRENCY_META[conv.monedaOrigen] || { flag: '✈️', symbol: conv.monedaOrigen };
+          lines.push(`• ${emoji} <b>${desc}:</b> ${tMeta.flag} ${tMeta.symbol} ${conv.montoOrigen.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (<b>$${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ARS</b>) ${iconoPago} (<i>${cat.replace(/_/g, ' ')}</i>)`);
+        } else {
+          lines.push(`• ${emoji} <b>${desc}:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ${iconoPago} (<i>${cat.replace(/_/g, ' ')}</i>)`);
+        }
       }
 
       const replyMsg = `✅ <b>${lines.length} gastos registrados con éxito:</b>\n\n${lines.join('\n')}\n\n💰 <b>Total sumado:</b> $${totalBatch.toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
@@ -1978,15 +2092,21 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
 
     // Caso B: Un solo gasto
     const item = items[0];
-    const montoNum = parseFloat(item.monto);
-    if (isNaN(montoNum) || montoNum <= 0) {
+    const montoRaw = parseFloat(item.monto);
+    if (isNaN(montoRaw) || montoRaw <= 0) {
       return bot.sendMessage(chatId, '⚠️ No pude identificar el monto. Por favor sé más específico (ej: "50k arreglo caño").');
     }
+
+    const conv = await resolveBotTravelConversion(item, userTravelConfig, rawUserMessageText, cachedBotRates);
+    const montoNum = conv.montoArs;
 
     const descripcion = (item.descripcion || 'Sin descripción').trim();
     const categoria = item.categoria || 'Otros';
     const subcategoria = item.subcategoria || 'Otros';
-    const metodo_pago = item.metodo_pago || 'Debito_Efectivo';
+    let metodo_pago = item.metodo_pago || 'Debito_Efectivo';
+    if (conv.isForeign && conv.isCardWallet && metodo_pago === 'Debito_Efectivo') {
+      metodo_pago = 'Tarjeta_Credito';
+    }
     const cuotas = parseInt(item.cuotas) || 1;
     const fechaRaw = item.fecha || null;
     const fechaVal = (fechaRaw && /^\d{4}-\d{2}-\d{2}$/.test(String(fechaRaw).trim()))
@@ -2058,11 +2178,25 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
     }
 
     const query = `
-      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9)
+      INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, tarjeta_id, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $9, $10, $11, $12, $13)
       RETURNING *;
     `;
-    const values = [userId, chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal, defTarjetaId];
+    const values = [
+      userId,
+      chatId,
+      montoNum,
+      descripcion,
+      categoria,
+      subcategoria,
+      metodo_pago,
+      fechaVal,
+      defTarjetaId,
+      conv.monedaOrigen,
+      conv.montoOrigen,
+      conv.cotizacionAplicada,
+      conv.billeteraViaje
+    ];
     const queryResult = await pool.query(query, values);
     const nuevoGasto = queryResult.rows[0];
 
@@ -2070,7 +2204,12 @@ Devolvé ÚNICAMENTE JSON válido en el formato { "gastos": [ { ... } ] }.`;
     triggerBudgetCheck(userId, categoria);
 
     const iconoPago = metodo_pago === 'Tarjeta_Credito' ? '💳 Tarjeta de Crédito (1 pago)' : '💵 Débito / Efectivo';
-    const replyMsg = `✅ <b>Gasto registrado</b>\n💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}`;
+    let montoLinea = `💰 <b>Monto:</b> $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
+    if (conv.isForeign) {
+      const tMeta = TRAVEL_CURRENCY_META[conv.monedaOrigen] || { flag: '✈️', symbol: conv.monedaOrigen };
+      montoLinea = `💰 <b>Monto:</b> ${tMeta.flag} ${tMeta.symbol} ${conv.montoOrigen.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (<b>≈ $${montoNum.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ARS</b>)\n💱 <b>Cotización:</b> ${conv.billeteraViaje} ($${conv.cotizacionAplicada.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+    }
+    const replyMsg = `✅ <b>Gasto registrado</b>\n${montoLinea}\n📝 <b>Detalle:</b> ${descripcion}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ${iconoPago}${fechaTexto}`;
 
     await bot.sendMessage(chatId, replyMsg, {
       parse_mode: 'HTML',

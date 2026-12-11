@@ -11,8 +11,6 @@ import {
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
-  Send,
-  Wallet,
   Plus
 } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -59,12 +57,8 @@ const Dashboard = ({
   presupuestos = [],
   categoryTotalsMap = {},
   categoriasConfig = [],
-  currentUser,
-  travelConfig,
   onOpenBudgets,
-  onOpenTarjetas,
-  onOpenConexiones,
-  onOpenTravelMode
+  onOpenTarjetas
 }) => {
   const [hoveredSlice, setHoveredSlice] = React.useState(null);
   const [hoveredMonth, setHoveredMonth] = React.useState(null);
@@ -119,7 +113,6 @@ const Dashboard = ({
   const mayorPct = mayorGasto && totalMes > 0 ? (parseFloat(mayorGasto.monto) / totalMes) * 100 : 0;
   const activeFocusSlice = hoveredSlice || chartData.find(s => s.filterKey === categoryFilter) || chartData[0] || null;
   const monthLower = (capitalizedMonth || '').toLowerCase();
-  const travelMeta = travelConfig?.enabled ? getCurrencyMeta(travelConfig.currency) : null;
 
   return (
     <main className="bento-grid">
@@ -203,57 +196,6 @@ const Dashboard = ({
           )}
         </div>
       </motion.div>
-
-      {/* Banner compacto de estado (Sincronización / Modo Viaje) */}
-      <motion.button
-        type="button"
-        initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.03 }}
-        className="ios-status-banner"
-        onClick={() => {
-          if (travelConfig?.enabled && onOpenTravelMode) {
-            onOpenTravelMode();
-          } else if (onOpenConexiones) {
-            onOpenConexiones();
-          }
-        }}
-      >
-        <div className="ios-status-icons">
-          {travelConfig?.enabled && travelMeta ? (
-            <span className="ios-status-flag">{travelMeta.flag}</span>
-          ) : (
-            <>
-              <span className="ios-status-badge-tg">
-                <Send size={13} color="#FFFFFF" />
-              </span>
-              <span className="ios-status-badge-wallet">
-                <Wallet size={13} />
-              </span>
-            </>
-          )}
-        </div>
-
-        <div className="ios-status-copy">
-          <div className="ios-status-title">
-            {travelConfig?.enabled
-              ? `Modo Viaje activo · ${travelMeta?.flag} ${travelConfig.currency}`
-              : (currentUser?.telegram_linked
-                ? 'Telegram Bot & Ualá vinculados'
-                : 'Conectar Telegram Bot & Ualá')}
-          </div>
-          <div className="ios-status-sub">
-            <span className={`ios-status-dot ${travelConfig?.enabled || currentUser?.telegram_linked ? 'on' : ''}`} />
-            <span>
-              {travelConfig?.enabled
-                ? `PIX ${travelConfig.wallet} · Cotización en vivo`
-                : (currentUser?.telegram_linked
-                  ? 'Sincronización automática activa'
-                  : 'Tocá para vincular @GastosMBot y webhook')}
-            </span>
-          </div>
-        </div>
-
-        <ChevronRight size={16} className="ios-status-arrow" />
-      </motion.button>
 
       {/* KPI 2: Consumo Tarjeta */}
       <motion.div

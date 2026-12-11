@@ -7,7 +7,7 @@ import {
   Check,
   RotateCcw,
   RefreshCw,
-  Send
+  Calendar
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE } from '../../config';
@@ -18,7 +18,7 @@ import {
   getCurrencyMeta,
   getRateFor
 } from '../../services/currencyService';
-import { getShortCategoryLabel } from '../../utils/expenseVisuals';
+import { getExpenseVisual, getShortCategoryLabel } from '../../utils/expenseVisuals';
 
 const addMonthsYmd = (ymd, monthOffset) => {
   const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -38,12 +38,24 @@ const formatYmd = (ymd) => {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
 };
 
+const formatShortDay = (ymd) => {
+  const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}/${match[2]}` : '';
+};
+
+const getTodayYmd = () => new Date().toLocaleDateString('en-CA');
+const getYesterdayYmd = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toLocaleDateString('en-CA');
+};
+
 /**
  * Calcula el vencimiento de la cuota actual a partir del cierre/vencimiento configurado en la tarjeta.
  */
 const computeCurrentDue = (card, fechaCompra, cuotaActual) => {
   if (!card?.fecha_vencimiento) return '';
-  const todayYmd = new Date().toLocaleDateString('en-CA');
+  const todayYmd = getTodayYmd();
   const reference = cuotaActual > 1 ? todayYmd : (fechaCompra || todayYmd);
   let due = String(card.fecha_vencimiento).slice(0, 10);
   let cierre = card.fecha_cierre ? String(card.fecha_cierre).slice(0, 10) : '';
@@ -57,6 +69,8 @@ const computeCurrentDue = (card, fechaCompra, cuotaActual) => {
   return due;
 };
 
+const QUICK_CUOTAS = [1, 3, 6, 12];
+
 const CreateModal = ({
   currentTab,
   setIsCreating,
@@ -66,58 +80,61 @@ const CreateModal = ({
   fetchTarjetas,
   travelConfig,
   travelRates,
-  onRefreshTravelRates,
-  currentUser,
-  onOpenConexiones
+  onRefreshTravelRates
 }) => {
+  const isTravelActive = Boolean(travelConfig?.enabled);
+  const activeTravelCurrency = travelConfig?.currency || 'BRL';
+  const activeTravelMeta = getCurrencyMeta(activeTravelCurrency);
+
   const [isSuscripcion, setIsSuscripcion] = useState(false);
   const [metodoPago, setMetodoPago] = useState(() => {
     if (currentTab === 'tarjetas') return 'Tarjeta_Credito';
-    if (travelConfig?.enabled && travelConfig?.wallet === 'Tarjeta') return 'Tarjeta_Credito';
+    if (isTravelActive && travelConfig?.wallet === 'Tarjeta') return 'Tarjeta_Credito';
     return 'Debito_Efectivo';
   });
   const [montoValue, setMontoValue] = useState(0);
   const [cuotasValue, setCuotasValue] = useState(1);
+  const [customCuotasOpen, setCustomCuotasOpen] = useState(false);
   const [montoTipo, setMontoTipo] = useState('por_cuota');
   const [selectedCat, setSelectedCat] = useState('');
-  const [fechaCompra, setFechaCompra] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [selectedSubCat, setSelectedSubCat] = useState('');
+  const [fechaCompra, setFechaCompra] = useState(() => getTodayYmd());
+  const [showCustomDate, setShowCustomDate] = useState(false);
   const [cuotaActualValue, setCuotaActualValue] = useState(1);
   const [selectedCurrency, setSelectedCurrency] = useState(() =>
-    travelConfig?.enabled ? (travelConfig.currency || 'BRL') : 'ARS'
+    isTravelActive ? activeTravelCurrency : 'ARS'
   );
   const [selectedWallet, setSelectedWallet] = useState(() => travelConfig?.wallet || 'ARQ');
   const [manualRate, setManualRate] = useState(null);
   const [rateDraft, setRateDraft] = useState('');
   const [isEditingRate, setIsEditingRate] = useState(false);
-  const [hideTelegramTip, setHideTelegramTip] = useState(() => {
-    try {
-      return localStorage.getItem('hide_telegram_tip_v1') === '1';
-    } catch (_) {
-      return false;
-    }
-  });
 
-  const curMeta = getCurrencyMeta(selectedCurrency);
+  // Bloqueo estricto: fuera de Modo Viaje sólo se permite ARS
+  useEffect(() => {
+    if (!isTravelActive) {
+      setSelectedCurrency('ARS');
+      setManualRate(null);
+      setIsEditingRate(false);
+    }
+  }, [isTravelActive]);
+
+  const effectiveCurrency = isTravelActive ? selectedCurrency : 'ARS';
+  const curMeta = getCurrencyMeta(effectiveCurrency);
   const liveRate = useMemo(
-    () => getRateFor(travelRates, selectedCurrency, selectedWallet),
-    [travelRates, selectedCurrency, selectedWallet]
+    () => getRateFor(travelRates, effectiveCurrency, selectedWallet),
+    [travelRates, effectiveCurrency, selectedWallet]
   );
-  const appliedRate = selectedCurrency === 'ARS'
+  const appliedRate = effectiveCurrency === 'ARS'
     ? 1
     : (manualRate !== null && Number.isFinite(manualRate) && manualRate > 0 ? manualRate : liveRate);
   const convertedArs = useMemo(() => {
     if (!Number.isFinite(montoValue) || montoValue <= 0) return 0;
-    if (selectedCurrency === 'ARS') return montoValue;
+    if (effectiveCurrency === 'ARS') return montoValue;
     return Number((montoValue * (appliedRate || 0)).toFixed(2));
-  }, [montoValue, selectedCurrency, appliedRate]);
-
-  const activeTravelCur = travelConfig?.currency || 'BRL';
-  const quickCurrencyCodes = useMemo(() => {
-    const second = activeTravelCur === 'BRL' ? 'USD' : 'BRL';
-    return Array.from(new Set(['ARS', activeTravelCur, second]));
-  }, [activeTravelCur]);
+  }, [montoValue, effectiveCurrency, appliedRate]);
 
   const handleSelectCurrency = (code) => {
+    if (!isTravelActive && code !== 'ARS') return;
     setSelectedCurrency(code);
     setManualRate(null);
     setIsEditingRate(false);
@@ -132,13 +149,6 @@ const CreateModal = ({
     }
   };
 
-  const handleDismissTip = () => {
-    setHideTelegramTip(true);
-    try {
-      localStorage.setItem('hide_telegram_tip_v1', '1');
-    } catch (_) {}
-  };
-
   const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
   const [selectedTarjetaId, setSelectedTarjetaId] = useState(defaultCard ? String(defaultCard.id) : '');
 
@@ -149,16 +159,26 @@ const CreateModal = ({
     }
   }, [tarjetas, selectedTarjetaId]);
 
-  const handleSelectCard = (cardId) => {
-    setSelectedTarjetaId(cardId);
-  };
-
   const selectedCard = tarjetas.find(t => String(t.id) === String(selectedTarjetaId)) || null;
   const computedDue = useMemo(
     () => computeCurrentDue(selectedCard, fechaCompra, cuotaActualValue),
     [selectedCard, fechaCompra, cuotaActualValue]
   );
   const selectedCatData = categoriasConfig.find(c => c.id === selectedCat) || null;
+
+  const todayYmd = getTodayYmd();
+  const yesterdayYmd = getYesterdayYmd();
+  const isTodaySelected = fechaCompra === todayYmd && !showCustomDate;
+  const isYesterdaySelected = fechaCompra === yesterdayYmd && !showCustomDate;
+  const isOtherDateSelected = !isTodaySelected && !isYesterdaySelected;
+
+  const ctaAmountLabel = useMemo(() => {
+    if (!Number.isFinite(montoValue) || montoValue <= 0) return 'Guardar';
+    const formatted = montoValue.toLocaleString('es-AR', {
+      maximumFractionDigits: effectiveCurrency === 'ARS' ? 0 : 2
+    });
+    return `Guardar · ${curMeta.symbol}${formatted}`;
+  }, [montoValue, effectiveCurrency, curMeta.symbol]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -173,7 +193,7 @@ const CreateModal = ({
         descripcion: formData.get('descripcion'),
         monto: parseFloat(formData.get('monto')),
         categoria: formData.get('categoria'),
-        subcategoria: formData.get('subcategoria'),
+        subcategoria: formData.get('subcategoria') || 'Otros',
         tarjeta_id: selectedTarjetaId ? parseInt(selectedTarjetaId, 10) : undefined
       };
 
@@ -202,63 +222,82 @@ const CreateModal = ({
 
   return (
     <BottomSheet onClose={() => setIsCreating(false)}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
-        <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, letterSpacing: '-0.025em', color: 'var(--text-main)' }}>
-          Registrar {currentTab === 'tarjetas' && <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)', fontWeight: 500 }}>(Tarjeta)</span>}
+      <div className="ux-sheet-header">
+        <h2 className="ux-sheet-title">
+          {currentTab === 'tarjetas' ? 'Nueva compra' : 'Nuevo gasto'}
         </h2>
-        <button type="button" className="icon-btn compact" onClick={() => setIsCreating(false)}>
+        <button type="button" className="icon-btn compact" onClick={() => setIsCreating(false)} aria-label="Cerrar">
           <X size={16} />
         </button>
       </div>
 
       {currentTab === 'tarjetas' && (
-        <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.9rem', padding: '0.45rem 0.65rem', background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: '10px', fontSize: '0.82rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer', flex: 1 }}>
-            <input type="radio" name="tipo_gasto" checked={!isSuscripcion} onChange={() => setIsSuscripcion(false)} style={{ accentColor: 'var(--primary)' }} />
-            Compra Única / Cuotas
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer', flex: 1 }}>
-            <input type="radio" name="tipo_gasto" checked={isSuscripcion} onChange={() => setIsSuscripcion(true)} style={{ accentColor: 'var(--primary)' }} />
+        <div className="quick-pay-segmented" style={{ marginBottom: '0.85rem' }}>
+          <button
+            type="button"
+            className={`quick-pay-btn ${!isSuscripcion ? 'active' : ''}`}
+            onClick={() => setIsSuscripcion(false)}
+          >
+            Compra / Cuotas
+          </button>
+          <button
+            type="button"
+            className={`quick-pay-btn ${isSuscripcion ? 'active' : ''}`}
+            onClick={() => setIsSuscripcion(true)}
+          >
             Suscripción Fija
-          </label>
+          </button>
         </div>
       )}
 
-      <form onSubmit={handleSubmit}>
-        <input type="hidden" name="monto" value={selectedCurrency === 'ARS' ? montoValue : convertedArs} />
-        <input type="hidden" name="moneda_origen" value={selectedCurrency} />
-        <input type="hidden" name="monto_origen" value={selectedCurrency !== 'ARS' ? montoValue : ''} />
-        <input type="hidden" name="cotizacion_aplicada" value={selectedCurrency !== 'ARS' ? appliedRate : ''} />
-        <input type="hidden" name="billetera_viaje" value={selectedCurrency !== 'ARS' ? selectedWallet : ''} />
+      <form onSubmit={handleSubmit} className="ux-create-form">
+        <input type="hidden" name="monto" value={effectiveCurrency === 'ARS' ? montoValue : convertedArs} />
+        <input type="hidden" name="moneda_origen" value={effectiveCurrency} />
+        <input type="hidden" name="monto_origen" value={effectiveCurrency !== 'ARS' ? montoValue : ''} />
+        <input type="hidden" name="cotizacion_aplicada" value={effectiveCurrency !== 'ARS' ? appliedRate : ''} />
+        <input type="hidden" name="billetera_viaje" value={effectiveCurrency !== 'ARS' ? selectedWallet : ''} />
         <input type="hidden" name="categoria" value={selectedCat} />
+        <input type="hidden" name="subcategoria" value={selectedSubCat || 'Otros'} />
         <input type="hidden" name="metodo_pago" value={metodoPago} />
+        <input type="hidden" name="cuotas" value={cuotasValue} />
+        <input type="hidden" name="cuota_actual" value={cuotaActualValue} />
+        <input type="hidden" name="monto_tipo" value={montoTipo} />
+        <input type="hidden" name="fecha" value={fechaCompra} />
 
-        {/* Card Hero: Añadir gasto rápido */}
-        <div className="quick-entry-card">
+        {/* 1. Hero Monto */}
+        <div className="ux-amount-card">
           <div className="quick-entry-head">
-            <span className="quick-entry-label">
-              {isSuscripcion ? 'Suscripción mensual' : 'Añadir gasto rápido'}
+            <span className="ux-field-eyebrow">
+              {isSuscripcion
+                ? 'Importe mensual'
+                : (isTravelActive && effectiveCurrency !== 'ARS'
+                  ? `Monto · ${curMeta.flag} Modo Viaje`
+                  : 'Monto')}
             </span>
-            <div className="currency-quick-toggle" role="group" aria-label="Moneda del gasto">
-              {quickCurrencyCodes.map(code => {
-                const meta = getCurrencyMeta(code);
-                return (
-                  <button
-                    key={code}
-                    type="button"
-                    className={`currency-quick-btn ${selectedCurrency === code ? 'active' : ''}`}
-                    onClick={() => handleSelectCurrency(code)}
-                  >
-                    {code !== 'ARS' && <span>{meta.flag}</span>}
-                    <span>{code}</span>
-                  </button>
-                );
-              })}
-            </div>
+
+            {isTravelActive && (
+              <div className="currency-quick-toggle" role="group" aria-label="Moneda del gasto">
+                <button
+                  type="button"
+                  className={`currency-quick-btn ${effectiveCurrency === activeTravelCurrency ? 'active' : ''}`}
+                  onClick={() => handleSelectCurrency(activeTravelCurrency)}
+                >
+                  <span>{activeTravelMeta.flag}</span>
+                  <span>{activeTravelCurrency}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`currency-quick-btn ${effectiveCurrency === 'ARS' ? 'active' : ''}`}
+                  onClick={() => handleSelectCurrency('ARS')}
+                >
+                  <span>ARS</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="quick-amount-row">
-            <span className="quick-amount-symbol tabular-nums">{curMeta.symbol}</span>
+          <div className="ux-amount-row">
+            <span className="ux-amount-symbol tabular-nums">{curMeta.symbol}</span>
             <input
               type="number"
               step="0.01"
@@ -266,18 +305,18 @@ const CreateModal = ({
               inputMode="decimal"
               name="monto_display"
               required
-              className="quick-amount-input tabular-nums"
+              className="ux-amount-input tabular-nums"
               placeholder="0"
               onChange={e => setMontoValue(parseFloat(e.target.value) || 0)}
               autoFocus
             />
           </div>
 
-          {selectedCurrency !== 'ARS' && (
-            <div className="travel-form-section" style={{ marginTop: '0.55rem', marginBottom: '0.65rem' }}>
+          {isTravelActive && effectiveCurrency !== 'ARS' && (
+            <div className="travel-form-section" style={{ marginTop: '0.55rem', marginBottom: 0 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  Medio / Billetera
+                <span style={{ fontSize: '0.67rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Billetera / Medio
                 </span>
                 {onRefreshTravelRates && (
                   <button
@@ -294,7 +333,7 @@ const CreateModal = ({
               <div className="travel-wallet-pills">
                 {TRAVEL_WALLETS.map(w => {
                   const isActive = selectedWallet === w.id;
-                  const wRate = getRateFor(travelRates, selectedCurrency, w.id);
+                  const wRate = getRateFor(travelRates, effectiveCurrency, w.id);
                   return (
                     <button
                       key={w.id}
@@ -315,7 +354,7 @@ const CreateModal = ({
                     ≈ $ {convertedArs.toLocaleString('es-AR', { maximumFractionDigits: 0 })} ARS
                   </span>
                   <span className="travel-conversion-rate">
-                    Cotización {selectedWallet}: ${appliedRate.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {selectedWallet}: ${appliedRate.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 </div>
 
@@ -395,181 +434,226 @@ const CreateModal = ({
               </div>
             </div>
           )}
+        </div>
 
-          {/* Horizontal Quick Category Pills */}
-          <div className="quick-cat-pills" role="listbox" aria-label="Elegir categoría">
+        {/* 2. Descripción */}
+        <div className="ux-field-block">
+          <label className="ux-field-label" htmlFor="create_descripcion">¿En qué gastaste?</label>
+          <input
+            id="create_descripcion"
+            type="text"
+            name="descripcion"
+            required
+            className="ux-text-input"
+            placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : (effectiveCurrency !== 'ARS' ? 'Ej: Cena, Supermercado, Praia' : 'Ej: Almuerzo, Nafta, Farmacia')}
+          />
+        </div>
+
+        {/* 3. Categoría en 1 toque */}
+        <div className="ux-field-block">
+          <div className="ux-label-row">
+            <span className="ux-field-label">Categoría</span>
+            {!selectedCat && <span className="ux-label-hint">Elegí una</span>}
+          </div>
+          <div className="ux-chip-row" role="listbox" aria-label="Elegir categoría">
             {categoriasConfig.map(cat => {
               const isSelected = selectedCat === cat.id;
+              const { Icon } = getExpenseVisual({ categoria: cat.id });
               return (
                 <button
                   key={cat.id}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
-                  className={`quick-cat-pill ${isSelected ? 'active' : ''}`}
-                  onClick={() => setSelectedCat(isSelected ? '' : cat.id)}
+                  className={`ux-chip ${isSelected ? 'active' : ''}`}
+                  onClick={() => {
+                    if (isSelected) {
+                      setSelectedCat('');
+                      setSelectedSubCat('');
+                    } else {
+                      setSelectedCat(cat.id);
+                      setSelectedSubCat('');
+                    }
+                  }}
                 >
-                  {getShortCategoryLabel(cat)}
+                  <Icon size={13} />
+                  <span>{getShortCategoryLabel(cat)}</span>
                 </button>
               );
             })}
           </div>
-          {!selectedCat && (
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
-              Tocá una categoría para clasificar el gasto
+        </div>
+
+        {/* 4. Subcategoría opcional en 1 toque */}
+        {selectedCatData && selectedCatData.subcategorias?.length > 0 && (
+          <div className="ux-field-block">
+            <div className="ux-label-row">
+              <span className="ux-field-label">Subcategoría</span>
+              <span className="ux-label-hint">Opcional</span>
+            </div>
+            <div className="ux-chip-row" role="listbox" aria-label="Elegir subcategoría">
+              {selectedCatData.subcategorias.map(sub => {
+                const isSelected = selectedSubCat === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`ux-chip sub ${isSelected ? 'active' : ''}`}
+                    onClick={() => setSelectedSubCat(isSelected ? '' : sub.id)}
+                  >
+                    <span>{sub.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 5. Pago & Fecha compactos */}
+        <div className="ux-pay-date-grid">
+          {!isSuscripcion && (
+            <div className="ux-field-block" style={{ marginBottom: 0 }}>
+              <span className="ux-field-label">Pago</span>
+              <div className="quick-pay-segmented" role="group" aria-label="Método de pago">
+                <button
+                  type="button"
+                  className={`quick-pay-btn ${metodoPago === 'Debito_Efectivo' ? 'active' : ''}`}
+                  onClick={() => setMetodoPago('Debito_Efectivo')}
+                >
+                  Débito / Efvo.
+                </button>
+                <button
+                  type="button"
+                  className={`quick-pay-btn ${metodoPago === 'Tarjeta_Credito' ? 'active' : ''}`}
+                  onClick={() => setMetodoPago('Tarjeta_Credito')}
+                >
+                  Tarjeta
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!isSuscripcion && (
+            <div className="ux-field-block" style={{ marginBottom: 0 }}>
+              <span className="ux-field-label">Fecha</span>
+              <div className="ux-date-pills">
+                <button
+                  type="button"
+                  className={`ux-date-pill ${isTodaySelected ? 'active' : ''}`}
+                  onClick={() => {
+                    setFechaCompra(getTodayYmd());
+                    setShowCustomDate(false);
+                  }}
+                >
+                  Hoy
+                </button>
+                <button
+                  type="button"
+                  className={`ux-date-pill ${isYesterdaySelected ? 'active' : ''}`}
+                  onClick={() => {
+                    setFechaCompra(getYesterdayYmd());
+                    setShowCustomDate(false);
+                  }}
+                >
+                  Ayer
+                </button>
+                <button
+                  type="button"
+                  className={`ux-date-pill ${isOtherDateSelected || showCustomDate ? 'active' : ''}`}
+                  onClick={() => setShowCustomDate(prev => !prev)}
+                >
+                  <Calendar size={12} />
+                  <span>{isOtherDateSelected ? formatShortDay(fechaCompra) : 'Otra'}</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Dismissible Telegram Bot Card */}
-        {!hideTelegramTip && !isSuscripcion && currentTab !== 'tarjetas' && (
-          <div className="telegram-tip-card">
-            <div className="telegram-tip-top">
-              <div className="telegram-tip-eyebrow">
-                <Send size={13} color="var(--primary)" />
-                <span>Vía Telegram Bot</span>
-              </div>
-              <button
-                type="button"
-                className="telegram-tip-close"
-                onClick={handleDismissTip}
-                title="Ocultar aviso"
-                aria-label="Ocultar aviso de Telegram"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            <div className="telegram-tip-title">Anotá al instante desde Telegram</div>
-            <p className="telegram-tip-body">
-              Enviale un texto, audio o comprobante PDF a <b>@GastosMBot</b> sin abrir la app. Ej: <i>"Súper $2.500"</i> o <i>"Taxi $800"</i>.
-            </p>
-
-            {currentUser?.telegram_linked ? (
-              <span className="telegram-tip-status linked">Bot conectado ✓</span>
-            ) : (
-              <button
-                type="button"
-                className="telegram-tip-status unlinked"
-                onClick={() => {
-                  setIsCreating(false);
-                  if (onOpenConexiones) onOpenConexiones();
-                }}
-              >
-                Conectar bot →
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Descripción */}
-        <div className="form-group">
-          <label>Descripción</label>
-          <input
-            type="text"
-            name="descripcion"
-            required
-            placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : (selectedCurrency !== 'ARS' ? 'Ej: Cena, Supermercado, Praia' : 'Ej: Supermercado, Mercado Libre')}
-          />
-        </div>
-
-        {/* Subcategoría + Fecha */}
-        <div className="form-grid-2">
-          <div className="form-group">
-            <label>Subcategoría</label>
-            {!selectedCatData ? (
-              <select disabled className="select-placeholder" value="">
-                <option value="">Elegí categoría arriba</option>
-              </select>
-            ) : !selectedCatData.subcategorias?.length ? (
-              <select name="subcategoria" key={`${selectedCat}-otros`} defaultValue="Otros">
-                <option value="Otros">Otros</option>
-              </select>
-            ) : (
-              <select name="subcategoria" key={selectedCat} required defaultValue="">
-                <option value="" disabled>Elegí subcategoría</option>
-                {selectedCatData.subcategorias.map(sub => (
-                  <option key={sub.id} value={sub.id}>{sub.label}</option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div className="form-group">
-            <label>{showCardFields ? 'Fecha de compra' : 'Fecha'}</label>
+        {showCustomDate && !isSuscripcion && (
+          <div className="ux-field-block" style={{ marginTop: '0.6rem' }}>
             <input
               type="date"
-              name="fecha"
               value={fechaCompra}
-              onChange={e => setFechaCompra(e.target.value)}
+              onChange={e => {
+                if (e.target.value) setFechaCompra(e.target.value);
+              }}
               required
-              className="tabular-nums"
+              className="ux-text-input tabular-nums"
             />
-          </div>
-        </div>
-
-        {/* Método de pago */}
-        {!isSuscripcion && (
-          <div className="form-group" style={{ marginBottom: '0.9rem' }}>
-            <label>Método de pago</label>
-            <div className="quick-pay-segmented" role="group" aria-label="Método de pago">
-              <button
-                type="button"
-                className={`quick-pay-btn ${metodoPago === 'Debito_Efectivo' ? 'active' : ''}`}
-                onClick={() => setMetodoPago('Debito_Efectivo')}
-              >
-                Débito / Efectivo
-              </button>
-              <button
-                type="button"
-                className={`quick-pay-btn ${metodoPago === 'Tarjeta_Credito' ? 'active' : ''}`}
-                onClick={() => setMetodoPago('Tarjeta_Credito')}
-              >
-                Tarjeta / Cuotas
-              </button>
-            </div>
           </div>
         )}
 
+        {/* 6. Tarjeta y cuotas */}
         {(metodoPago === 'Tarjeta_Credito' || isSuscripcion) && (
-          <CardSelector
-            tarjetas={tarjetas}
-            selectedTarjetaId={selectedTarjetaId}
-            onSelectTarjeta={handleSelectCard}
-            onCardCreated={fetchTarjetas}
-            label="Tarjeta usada"
-          />
+          <div style={{ marginTop: '0.75rem' }}>
+            <CardSelector
+              tarjetas={tarjetas}
+              selectedTarjetaId={selectedTarjetaId}
+              onSelectTarjeta={setSelectedTarjetaId}
+              onCardCreated={fetchTarjetas}
+              label="Tarjeta usada"
+            />
+          </div>
         )}
 
         {showCardFields && (
           <>
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>Total de Cuotas</label>
-                <input
-                  type="number"
-                  name="cuotas"
-                  defaultValue="1"
-                  min="1"
-                  max="48"
-                  className="tabular-nums"
-                  onChange={e => setCuotasValue(parseInt(e.target.value, 10) || 1)}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Cuota actual</label>
-                <input
-                  type="number"
-                  name="cuota_actual"
-                  defaultValue="1"
-                  min="1"
-                  max="48"
-                  className="tabular-nums"
-                  onChange={e => setCuotaActualValue(parseInt(e.target.value, 10) || 1)}
-                />
+            <div className="ux-field-block" style={{ marginTop: '0.2rem' }}>
+              <span className="ux-field-label">Cuotas</span>
+              <div className="ux-cuotas-row">
+                {QUICK_CUOTAS.map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`ux-cuota-pill tabular-nums ${cuotasValue === n && !customCuotasOpen ? 'active' : ''}`}
+                    onClick={() => {
+                      setCuotasValue(n);
+                      setCustomCuotasOpen(false);
+                      if (n === 1) setCuotaActualValue(1);
+                    }}
+                  >
+                    {n === 1 ? '1 pago' : `${n}x`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`ux-cuota-pill ${customCuotasOpen || !QUICK_CUOTAS.includes(cuotasValue) ? 'active' : ''}`}
+                  onClick={() => setCustomCuotasOpen(prev => !prev)}
+                >
+                  {!QUICK_CUOTAS.includes(cuotasValue) ? `${cuotasValue}x` : 'Otro'}
+                </button>
               </div>
             </div>
+
+            {(customCuotasOpen || cuotasValue > 1) && (
+              <div className="form-grid-2" style={{ marginBottom: '0.75rem' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Total de cuotas</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="48"
+                    value={cuotasValue}
+                    className="tabular-nums"
+                    onChange={e => setCuotasValue(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Cuota actual</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={Math.max(48, cuotasValue)}
+                    value={cuotaActualValue}
+                    className="tabular-nums"
+                    onChange={e => setCuotaActualValue(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  />
+                </div>
+              </div>
+            )}
 
             {computedDue ? (
               <div className="due-info-box">
@@ -591,17 +675,17 @@ const CreateModal = ({
             ) : null}
 
             {cuotasValue > 1 && (
-              <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', padding: '0.8rem', borderRadius: '10px', marginBottom: '1rem' }}>
+              <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', padding: '0.8rem', borderRadius: '10px', marginBottom: '0.85rem' }}>
                 <div className="tabular-nums" style={{ fontSize: '0.78rem', fontWeight: 500, marginBottom: '0.45rem', color: 'var(--text-main)' }}>
                   El monto (${montoValue.toLocaleString('es-AR')}) corresponde a:
                 </div>
                 <div style={{ display: 'flex', gap: '1.25rem', fontSize: '0.8rem', flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
-                    <input type="radio" name="monto_tipo" value="por_cuota" checked={montoTipo === 'por_cuota'} onChange={() => setMontoTipo('por_cuota')} style={{ accentColor: 'var(--primary)' }} />
+                    <input type="radio" checked={montoTipo === 'por_cuota'} onChange={() => setMontoTipo('por_cuota')} style={{ accentColor: 'var(--primary)' }} />
                     Precio de cada cuota
                   </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
-                    <input type="radio" name="monto_tipo" value="total" checked={montoTipo === 'total'} onChange={() => setMontoTipo('total')} style={{ accentColor: 'var(--primary)' }} />
+                    <input type="radio" checked={montoTipo === 'total'} onChange={() => setMontoTipo('total')} style={{ accentColor: 'var(--primary)' }} />
                     Precio total de la compra
                   </label>
                 </div>
@@ -619,7 +703,7 @@ const CreateModal = ({
 
         <div className="modal-actions">
           <button type="button" className="secondary" onClick={() => setIsCreating(false)}>Cancelar</button>
-          <button type="submit" className="primary">Guardar</button>
+          <button type="submit" className="primary tabular-nums">{ctaAmountLabel}</button>
         </div>
       </form>
     </BottomSheet>

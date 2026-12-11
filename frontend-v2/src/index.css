@@ -347,12 +347,17 @@
 }
 
 html {
+  width: 100%;
+  max-width: 100%;
   touch-action: manipulation;
   -webkit-text-size-adjust: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 body {
+  width: 100%;
+  max-width: 100%;
   background-color: var(--bg-dark);
   color: var(--text-main);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -360,7 +365,14 @@ body {
   -moz-osx-font-smoothing: grayscale;
   min-height: 100vh;
   touch-action: manipulation;
-  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+#root {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .tabular-nums {
@@ -368,9 +380,11 @@ body {
 }
 
 .dashboard-container {
+  width: 100%;
   max-width: 1280px;
   margin: 0 auto;
   padding: 1.5rem 2rem 3rem;
+  overflow-x: clip;
 }
 
 /* Sober Fintech Surfaces (no heavy shadows or glows) */
@@ -1668,12 +1682,17 @@ button.icon-btn.compact {
     bottom: 0;
     left: 0;
     right: 0;
+    width: 100%;
+    max-width: 100vw;
     z-index: 60;
     padding: 0.42rem 0.35rem calc(0.48rem + env(safe-area-inset-bottom));
     background: rgba(14, 14, 17, 0.90);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-top: 1px solid var(--border-color);
+    transform: translate3d(0, 0, 0);
+    touch-action: none;
+    overscroll-behavior: none;
   }
 
   [data-theme="rose-pastel"] .mobile-bottom-nav,
@@ -1697,6 +1716,7 @@ button.icon-btn.compact {
     cursor: pointer;
     transition: color 0.15s ease;
     min-width: 0;
+    touch-action: manipulation;
   }
 
   .mobile-nav-item.active {
@@ -1723,9 +1743,12 @@ button.icon-btn.compact {
     display: flex;
     align-items: center;
     justify-content: center;
+    justify-self: center;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-    margin: -12px 0.25rem 0;
+    margin: -10px auto 0;
+    flex-shrink: 0;
     cursor: pointer;
+    touch-action: manipulation;
     transition: transform 0.12s ease;
   }
 
@@ -1838,6 +1861,8 @@ button.icon-btn.compact {
 
   .bento-grid > * {
     grid-column: 1 / -1;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .bento-grid > .card-total {
@@ -4510,4 +4535,255 @@ button.icon-btn.compact {
 
 .shake {
   animation: authShake 0.4s ease;
+}
+
+
+/* ========================================================
+   Senior UX Expense Entry (CreateModal) & Drift Guards
+   ======================================================== */
+.ios-movement-list,
+.ios-movement-row {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ux-sheet-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.ux-sheet-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-main);
+}
+
+.ux-create-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.ux-amount-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  padding: 0.85rem 1rem 0.95rem;
+  margin-bottom: 0.9rem;
+}
+
+.ux-field-eyebrow {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.ux-amount-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.28rem;
+  margin-top: 0.3rem;
+}
+
+.ux-amount-symbol {
+  font-size: 2.15rem;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1;
+}
+
+.ux-amount-input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 2.6rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  padding: 0;
+}
+
+.ux-amount-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+
+.ux-field-block {
+  margin-bottom: 0.85rem;
+}
+
+.ux-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.35rem;
+}
+
+.ux-field-label {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  margin-bottom: 0.35rem;
+}
+
+.ux-label-row .ux-field-label {
+  margin-bottom: 0;
+}
+
+.ux-label-hint {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.ux-text-input {
+  width: 100%;
+  height: 46px;
+  padding: 0 0.85rem;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 16px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.ux-text-input:focus {
+  border-color: var(--primary);
+}
+
+.ux-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.1rem 0;
+}
+
+.ux-chip-row::-webkit-scrollbar {
+  display: none;
+}
+
+.ux-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 36px;
+  padding: 0 0.8rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ux-chip.sub {
+  height: 32px;
+  padding: 0 0.7rem;
+  font-size: 0.75rem;
+}
+
+.ux-chip:hover {
+  border-color: var(--border-hover);
+  color: var(--text-main);
+}
+
+.ux-chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.ux-pay-date-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+  margin-bottom: 0.25rem;
+}
+
+@media (max-width: 520px) {
+  .ux-pay-date-grid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+}
+
+.ux-date-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.3rem;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+}
+
+.ux-date-pill {
+  height: 36px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.28rem;
+  cursor: pointer;
+}
+
+.ux-date-pill.active {
+  background: var(--bg-surface);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.ux-cuotas-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.ux-cuota-pill {
+  height: 36px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ux-cuota-pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #FFFFFF;
 }

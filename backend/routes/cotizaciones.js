@@ -5,6 +5,16 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedPayload = null;
 let cachedAt = 0;
 
+const FALLBACK_STATIC_RATES = {
+  source: 'static_fallback',
+  updatedAt: null,
+  rates: {
+    BRL: { ARQ: 255, 'Mercado Pago': 255, Cocos: 255, Belo: 255, Lemon: 255, Fiwind: 255, Prex: 255, Efectivo: 255, Tarjeta: 320 },
+    USD: { ARQ: 1450, 'Mercado Pago': 1450, Cocos: 1450, Belo: 1450, Lemon: 1450, Fiwind: 1450, Prex: 1450, Efectivo: 1450, Tarjeta: 1810 },
+    EUR: { ARQ: 1575, 'Mercado Pago': 1575, Cocos: 1575, Belo: 1575, Lemon: 1575, Fiwind: 1575, Prex: 1575, Efectivo: 1575, Tarjeta: 1965 }
+  }
+};
+
 const fetchJsonWithTimeout = async (url, timeoutMs = 5000) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -114,17 +124,35 @@ const buildTravelRatesPayload = async () => {
   };
 };
 
-router.get('/viaje', async (req, res) => {
+const getCachedTravelRatesPayload = async (force = false) => {
+  const now = Date.now();
+  if (!force && cachedPayload && now - cachedAt < CACHE_TTL_MS) {
+    return { ...cachedPayload, cached: true };
+  }
   try {
-    const force = req.query.force === '1' || req.query.force === 'true';
-    const now = Date.now();
-    if (!force && cachedPayload && now - cachedAt < CACHE_TTL_MS) {
-      return res.json({ ...cachedPayload, cached: true });
-    }
-
     const payload = await buildTravelRatesPayload();
     cachedPayload = payload;
     cachedAt = now;
+    return payload;
+  } catch (err) {
+    if (cachedPayload) {
+      return { ...cachedPayload, cached: true, stale: true };
+    }
+    return FALLBACK_STATIC_RATES;
+  }
+};
+
+const resolveTravelRate = (payload, currency = 'BRL', wallet = 'ARQ') => {
+  const cur = String(currency || 'BRL').toUpperCase();
+  if (cur === 'ARS') return 1;
+  const ratesMap = payload?.rates?.[cur] || FALLBACK_STATIC_RATES.rates[cur] || FALLBACK_STATIC_RATES.rates.BRL;
+  return ratesMap[wallet] || ratesMap.ARQ || Object.values(ratesMap)[0] || 1;
+};
+
+router.get('/viaje', async (req, res) => {
+  try {
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const payload = await getCachedTravelRatesPayload(force);
     res.json(payload);
   } catch (err) {
     console.error('Error obteniendo cotizaciones de viaje:', err.message);
@@ -137,3 +165,5 @@ router.get('/viaje', async (req, res) => {
 
 module.exports = router;
 module.exports.buildTravelRatesPayload = buildTravelRatesPayload;
+module.exports.getCachedTravelRatesPayload = getCachedTravelRatesPayload;
+module.exports.resolveTravelRate = resolveTravelRate;

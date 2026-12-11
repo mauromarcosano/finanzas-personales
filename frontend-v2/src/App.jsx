@@ -576,7 +576,8 @@ function App() {
     (travelConfig?.enabled ? 1 : 0);
 
   return (
-    <div className="dashboard-container">
+    <>
+      <div className="dashboard-container">
       <header className="app-header ios-header">
         <div className="app-header-left">
           <h1 className="ios-page-title">{pageTitle}</h1>
@@ -722,17 +723,10 @@ function App() {
           presupuestos={presupuestos}
           categoryTotalsMap={categoryTotalsMap}
           categoriasConfig={categoriasConfig}
-          currentUser={currentUser}
-          travelConfig={travelConfig}
           onOpenBudgets={() => setIsBudgetModalOpen(true)}
           onOpenTarjetas={() => {
             setCurrentTab('tarjetas');
             fetchCuotas();
-          }}
-          onOpenConexiones={() => setCurrentTab('conexiones')}
-          onOpenTravelMode={() => {
-            refreshTravelRates(false);
-            setIsTravelModalOpen(true);
           }}
         />
       )}
@@ -782,6 +776,7 @@ function App() {
           } : null}
         />
       )}
+      </div>
 
       <nav className="mobile-bottom-nav mobile-only" aria-label="Navegación principal móvil">
         <button
@@ -845,8 +840,6 @@ function App() {
           travelConfig={travelConfig}
           travelRates={travelRates}
           onRefreshTravelRates={refreshTravelRates}
-          currentUser={currentUser}
-          onOpenConexiones={() => setCurrentTab('conexiones')}
         />
       )}
 
@@ -934,7 +927,7 @@ function App() {
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
