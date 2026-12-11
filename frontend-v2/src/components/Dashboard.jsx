@@ -1,9 +1,26 @@
 import React from 'react';
-import { CreditCard, AlertCircle, Pencil, Download, Search, X, ArrowUpRight, ArrowDownRight, SlidersHorizontal, ChevronRight } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import {
+  CreditCard,
+  AlertCircle,
+  Pencil,
+  Download,
+  Search,
+  X,
+  ArrowUpRight,
+  ArrowDownRight,
+  SlidersHorizontal,
+  ChevronLeft,
+  ChevronRight,
+  Send,
+  Wallet,
+  Plus
+} from 'lucide-react';
+import { motion } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 import BankBadge from './BankBadge';
 import { getCurrencyMeta, formatTravelSubtitle } from '../services/currencyService';
+import { getExpenseVisual, formatRelativeExpenseDate } from '../utils/expenseVisuals';
+
 const CountUp = ReactCountUp.default || ReactCountUp;
 
 const Dashboard = ({
@@ -20,6 +37,8 @@ const Dashboard = ({
   paymentMethodFilter,
   setPaymentMethodFilter,
   filteredGastos,
+  foreignCount = 0,
+  setIsCreating,
   setEditingGasto,
   handleExportCsv,
   searchQuery = '',
@@ -32,12 +51,20 @@ const Dashboard = ({
   monthlyStats = null,
   selectedYear,
   selectedMonth,
+  capitalizedMonth = '',
+  shortMonth = '',
+  onPrevMonth,
+  onNextMonth,
   onSelectMonth,
   presupuestos = [],
   categoryTotalsMap = {},
   categoriasConfig = [],
+  currentUser,
+  travelConfig,
   onOpenBudgets,
-  onOpenTarjetas
+  onOpenTarjetas,
+  onOpenConexiones,
+  onOpenTravelMode
 }) => {
   const [hoveredSlice, setHoveredSlice] = React.useState(null);
   const [hoveredMonth, setHoveredMonth] = React.useState(null);
@@ -88,56 +115,149 @@ const Dashboard = ({
   });
 
   const tarjetaShare = totalMes > 0 ? (totalTarjeta / totalMes) * 100 : 0;
+  const debitoShare = totalMes > 0 ? Math.max(0, 100 - tarjetaShare) : 0;
   const mayorPct = mayorGasto && totalMes > 0 ? (parseFloat(mayorGasto.monto) / totalMes) * 100 : 0;
   const activeFocusSlice = hoveredSlice || chartData.find(s => s.filterKey === categoryFilter) || chartData[0] || null;
+  const monthLower = (capitalizedMonth || '').toLowerCase();
+  const travelMeta = travelConfig?.enabled ? getCurrencyMeta(travelConfig.currency) : null;
 
   return (
     <main className="bento-grid">
-      {/* KPI 1: Dinero Total del Mes */}
+      {/* KPI 1: Hero "Este mes" */}
       <motion.div
         initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}
-        className="glass-card card-total"
+        className="glass-card card-total ios-hero-card"
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <div className="card-title">Dinero total del mes</div>
-          {comp && comp.deltaPct !== null && comp.deltaPct !== undefined && (
-            <span
-              className={`tabular-nums kpi-delta-badge ${comp.deltaPct <= 0 ? 'down' : 'up'}`}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.15rem',
-                fontSize: '0.72rem',
-                fontWeight: 500,
-                padding: '0.15rem 0.5rem',
-                borderRadius: '999px'
-              }}
-              title={`Mes anterior: $${(comp.previousTotal || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`}
+        <div className="ios-hero-top">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span className="ios-hero-eyebrow">Este mes</span>
+            {comp && comp.deltaPct !== null && comp.deltaPct !== undefined && (
+              <span
+                className={`tabular-nums kpi-delta-badge ${comp.deltaPct <= 0 ? 'down' : 'up'}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.15rem',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  padding: '0.12rem 0.48rem',
+                  borderRadius: '999px'
+                }}
+                title={`Mes anterior: $${(comp.previousTotal || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`}
+              >
+                {comp.deltaPct > 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                {comp.deltaPct > 0 ? `+${comp.deltaPct}%` : `${comp.deltaPct}%`} vs ant.
+              </span>
+            )}
+          </div>
+
+          <div className="month-picker compact-inline">
+            <button
+              type="button"
+              className="icon-btn compact"
+              onClick={onPrevMonth}
+              title="Mes anterior"
             >
-              {comp.deltaPct > 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-              {comp.deltaPct > 0 ? `+${comp.deltaPct}%` : `${comp.deltaPct}%`} vs ant.
+              <ChevronLeft size={14} />
+            </button>
+            <div className="month-picker-label">
+              <span className="desktop-only">{capitalizedMonth}</span>
+              <span className="mobile-only">{shortMonth}</span>{' '}
+              <span style={{ color: 'var(--text-muted)' }}>{selectedYear}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn compact"
+              onClick={onNextMonth}
+              title="Mes siguiente"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="ios-hero-amount tabular-nums">
+          <span className="currency">$</span>
+          <CountUp end={totalMes} duration={0.75} separator="." />
+        </div>
+
+        <div className="ios-hero-sub tabular-nums">
+          <span>Gastado en {monthLower || 'este período'}</span>
+          {comp && comp.isCurrentMonth && comp.projectedTotal > 0 && (
+            <span style={{ color: 'var(--text-muted)' }}>
+              {' · '}Proyección ~${Math.round(comp.projectedTotal).toLocaleString('es-AR')}
             </span>
           )}
         </div>
-        <div className="card-value">
-          <span className="currency">$</span>
-          <CountUp end={totalMes} duration={0.9} separator="." />
-        </div>
-        <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
-          {comp && comp.isCurrentMonth && comp.projectedTotal > 0 ? (
+
+        <div className="ios-hero-pill tabular-nums">
+          {totalMes > 0 ? (
             <>
-              Proyección cierre: <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>~${Math.round(comp.projectedTotal).toLocaleString('es-AR')}</span>
-              <span> · ${Math.round(comp.dailyAvg).toLocaleString('es-AR')}/día</span>
+              <span>{Math.round(tarjetaShare)}% tarjeta · {Math.round(debitoShare)}% débito/efectivo</span>
+              {foreignCount > 0 && (
+                <span> · {foreignCount} viaje</span>
+              )}
             </>
           ) : (
-            <span>Total acumulado del período</span>
+            <span>Sin movimientos en {monthLower || 'este mes'}</span>
           )}
         </div>
       </motion.div>
 
+      {/* Banner compacto de estado (Sincronización / Modo Viaje) */}
+      <motion.button
+        type="button"
+        initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.03 }}
+        className="ios-status-banner"
+        onClick={() => {
+          if (travelConfig?.enabled && onOpenTravelMode) {
+            onOpenTravelMode();
+          } else if (onOpenConexiones) {
+            onOpenConexiones();
+          }
+        }}
+      >
+        <div className="ios-status-icons">
+          {travelConfig?.enabled && travelMeta ? (
+            <span className="ios-status-flag">{travelMeta.flag}</span>
+          ) : (
+            <>
+              <span className="ios-status-badge-tg">
+                <Send size={13} color="#FFFFFF" />
+              </span>
+              <span className="ios-status-badge-wallet">
+                <Wallet size={13} />
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="ios-status-copy">
+          <div className="ios-status-title">
+            {travelConfig?.enabled
+              ? `Modo Viaje activo · ${travelMeta?.flag} ${travelConfig.currency}`
+              : (currentUser?.telegram_linked
+                ? 'Telegram Bot & Ualá vinculados'
+                : 'Conectar Telegram Bot & Ualá')}
+          </div>
+          <div className="ios-status-sub">
+            <span className={`ios-status-dot ${travelConfig?.enabled || currentUser?.telegram_linked ? 'on' : ''}`} />
+            <span>
+              {travelConfig?.enabled
+                ? `PIX ${travelConfig.wallet} · Cotización en vivo`
+                : (currentUser?.telegram_linked
+                  ? 'Sincronización automática activa'
+                  : 'Tocá para vincular @GastosMBot y webhook')}
+            </span>
+          </div>
+        </div>
+
+        <ChevronRight size={16} className="ios-status-arrow" />
+      </motion.button>
+
       {/* KPI 2: Consumo Tarjeta */}
       <motion.div
-        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.04 }}
+        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.05 }}
         className="glass-card card-tarjeta kpi-clickable"
         role="button"
         tabIndex={0}
@@ -151,15 +271,15 @@ const Dashboard = ({
         title="Ir a Tarjetas"
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
-          <div className="card-title">Consumo tarjeta (mes)</div>
+          <div className="card-title">Consumo tarjeta</div>
           <ChevronRight size={14} className="kpi-nav-chevron" />
         </div>
         <div className="card-value">
           <span className="currency">$</span>
-          <CountUp end={totalTarjeta} duration={0.9} separator="." />
+          <CountUp end={totalTarjeta} duration={0.8} separator="." />
         </div>
-        <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
-          {tarjetaShare.toFixed(1)}% del gasto total del mes
+        <div className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+          {tarjetaShare.toFixed(1)}% del mes
         </div>
       </motion.div>
 
@@ -179,11 +299,11 @@ const Dashboard = ({
         title={mayorGasto ? 'Ir a este gasto' : undefined}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
-          <div className="card-title">Mayor gasto del mes</div>
+          <div className="card-title">Mayor gasto</div>
           {mayorGasto && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
               <span className="tabular-nums" style={{ fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
-                {mayorPct.toFixed(1)}%
+                {mayorPct.toFixed(0)}%
               </span>
               <ChevronRight size={14} className="kpi-nav-chevron" />
             </div>
@@ -193,27 +313,263 @@ const Dashboard = ({
           {mayorGasto ? (
             <>
               <span className="currency">$</span>
-              <CountUp end={parseFloat(mayorGasto.monto)} duration={0.9} separator="." />
+              <CountUp end={parseFloat(mayorGasto.monto)} duration={0.8} separator="." />
             </>
           ) : '—'}
         </div>
         {mayorGasto ? (
-          <div style={{ marginTop: '0.6rem' }}>
-            <div style={{ width: '100%', height: '3px', background: 'var(--border-subtle)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.45rem' }}>
+          <div style={{ marginTop: '0.5rem' }}>
+            <div style={{ width: '100%', height: '3px', background: 'var(--border-subtle)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.4rem' }}>
               <div style={{ width: `${Math.min(100, mayorPct)}%`, height: '100%', background: 'var(--primary)', borderRadius: '999px', transition: 'width 0.5s ease' }} />
             </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {mayorGasto.descripcion} · {(mayorGasto.categoria || 'Otros').replace(/_/g, ' ')}
+            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {mayorGasto.descripcion}
             </div>
           </div>
         ) : (
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>Sin registros aún</div>
+          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>Sin registros aún</div>
         )}
       </motion.div>
 
+      {/* Últimos Movimientos */}
+      <div className="glass-card list-section">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <h2 className="ios-section-title">Últimos movimientos</h2>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="secondary desktop-only"
+            title="Descargar gastos del mes en CSV"
+            style={{ height: '30px', padding: '0 0.7rem', fontSize: '0.75rem' }}
+          >
+            <Download size={13} /> Exportar CSV
+          </button>
+        </div>
+
+        {/* Buscador + Botón Filtrar compacto */}
+        <div className="filter-toolbar">
+          <div className="filter-search-row">
+            <div className="filter-search-wrap">
+              <Search size={13} color="var(--text-muted)" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+              <input
+                type="text"
+                className="filter-input"
+                placeholder="Buscar movimiento o categoría..."
+                value={searchQuery}
+                onChange={e => setSearchQuery && setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery && setSearchQuery('')}
+                  title="Limpiar búsqueda"
+                  style={{ position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex' }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`secondary mobile-only mobile-filter-toggle ${showMobileFilters || activeSelectFiltersCount > 0 ? 'active' : ''}`}
+              onClick={() => setShowMobileFilters(prev => !prev)}
+            >
+              <SlidersHorizontal size={14} />
+              <span>Filtrar</span>
+              {activeSelectFiltersCount > 0 && (
+                <span className="mobile-filter-badge">{activeSelectFiltersCount}</span>
+              )}
+            </button>
+          </div>
+
+          <div className={`filter-selects-group ${showMobileFilters ? 'mobile-open' : ''}`}>
+            <select
+              className="filter-select"
+              value={categoryFilter}
+              onChange={e => {
+                setCategoryFilter(e.target.value);
+                setSubCategoryFilter('Todas');
+              }}
+              title="Categoría"
+            >
+              <option value="Todas">Categoría: Todas</option>
+              {uniqueCategories.map(cat => (
+                <option key={cat} value={cat}>{cat.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
+
+            <select
+              className="filter-select"
+              value={subCategoryFilter}
+              onChange={e => setSubCategoryFilter(e.target.value)}
+              title="Subcategoría"
+              disabled={uniqueSubCategories.length === 0}
+            >
+              <option value="Todas">Subcategoría: Todas</option>
+              {uniqueSubCategories.map(subcat => (
+                <option key={subcat} value={subcat}>{subcat.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
+
+            <select
+              className="filter-select"
+              value={paymentMethodFilter}
+              onChange={e => setPaymentMethodFilter(e.target.value)}
+              title="Método de Pago"
+            >
+              <option value="Todos">Pago: Todos</option>
+              <option value="Debito_Efectivo">Débito / Efectivo</option>
+              <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
+            </select>
+
+            <select
+              className="filter-select"
+              value={sortBy}
+              onChange={e => setSortBy && setSortBy(e.target.value)}
+              title="Ordenar"
+            >
+              <option value="date_desc">Fecha ↓</option>
+              <option value="amount_desc">Monto ↓</option>
+              <option value="amount_asc">Monto ↑</option>
+            </select>
+          </div>
+        </div>
+
+        {hasActiveFilters && (
+          <div className="tabular-nums" style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.45rem 0.75rem',
+            marginBottom: '0.5rem',
+            borderRadius: '10px',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-subtle)',
+            fontSize: '0.78rem',
+            color: 'var(--text-secondary)'
+          }}>
+            <span>
+              Mostrando <b style={{ color: 'var(--text-main)' }}>{filteredGastos.length}</b> {filteredGastos.length === 1 ? 'movimiento' : 'movimientos'} · Subtotal: <b style={{ color: 'var(--text-main)' }}>${filteredSubtotal.toLocaleString('es-AR', { maximumFractionDigits: 0 })}</b>
+            </span>
+            <button
+              type="button"
+              className="ghost"
+              onClick={handleClearFilters}
+              style={{ height: '24px', padding: '0 0.5rem', fontSize: '0.72rem' }}
+            >
+              Limpiar
+            </button>
+          </div>
+        )}
+
+        {filteredGastos.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '2.5rem 1rem', color: 'var(--text-muted)' }}>
+            <AlertCircle size={30} style={{ margin: '0 auto 0.65rem', opacity: 0.45 }} />
+            <p style={{ fontSize: '0.84rem' }}>No hay movimientos para este período o filtro.</p>
+          </div>
+        ) : (
+          <div className="ios-movement-list">
+            {filteredGastos.map(g => {
+              const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
+              const foreignMeta = isForeign ? getCurrencyMeta(g.moneda_origen) : null;
+              const travelSub = isForeign ? formatTravelSubtitle(g) : null;
+              const visual = getExpenseVisual(g);
+              const Icon = visual.Icon;
+              const catText = (g.categoria || 'Otros').replace(/_/g, ' ');
+              const subText = g.subcategoria && g.subcategoria !== 'Otros'
+                ? ` · ${g.subcategoria.replace(/_/g, ' ')}`
+                : '';
+
+              return (
+                <div
+                  id={`expense-row-${g.id}`}
+                  className={`ios-movement-row ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
+                  key={g.id}
+                  onClick={() => setEditingGasto(g)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setEditingGasto(g);
+                    }
+                  }}
+                >
+                  <div className="ios-movement-icon" style={{ background: visual.bg, color: visual.color }}>
+                    <Icon size={17} />
+                  </div>
+
+                  <div className="ios-movement-info">
+                    <div className="ios-movement-title-line">
+                      <span className="ios-movement-title">{g.descripcion}</span>
+                      {isForeign && (
+                        <span className="expense-flag-badge" title={`${foreignMeta.label}${g.billetera_viaje ? ` · ${g.billetera_viaje}` : ''}`}>
+                          {foreignMeta.flag}
+                        </span>
+                      )}
+                    </div>
+                    <div className="ios-movement-sub">
+                      {g.metodo_pago === 'Tarjeta_Credito' && (
+                        g.tarjeta_banco
+                          ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={13} />
+                          : <CreditCard size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
+                      )}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {catText}{subText}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="ios-movement-right tabular-nums">
+                    <div className="ios-movement-amount">
+                      -${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                    </div>
+                    {travelSub ? (
+                      <div className="ios-movement-date">
+                        {travelSub} · {formatRelativeExpenseDate(g.fecha)}
+                      </div>
+                    ) : (
+                      <div className="ios-movement-date">
+                        {formatRelativeExpenseDate(g.fecha)}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="icon-btn compact desktop-only row-edit-subtle"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingGasto(g);
+                    }}
+                    title="Editar o eliminar"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {setIsCreating && (
+          <button
+            type="button"
+            className="ios-add-cta-btn"
+            style={{ marginTop: '0.85rem' }}
+            onClick={() => setIsCreating(true)}
+          >
+            <Plus size={16} />
+            <span>Añadir gasto</span>
+          </button>
+        )}
+      </div>
+
       {/* Distribución por Categorías */}
       <motion.div
-        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.12 }}
+        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.16 }}
         className="glass-card chart-section"
       >
         <div className="card-title" style={{ marginBottom: '0.85rem' }}>Distribución por categorías</div>
@@ -380,234 +736,6 @@ const Dashboard = ({
         </div>
       </motion.div>
 
-      {/* Últimos Gastos Registrados (Flat Structured Rows) */}
-      <motion.div
-        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.16 }}
-        className="glass-card list-section"
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <div className="card-title">Últimos gastos registrados</div>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="secondary desktop-only"
-            title="Descargar gastos del mes en CSV"
-            style={{ height: '30px', padding: '0 0.7rem', fontSize: '0.75rem' }}
-          >
-            <Download size={13} /> Exportar CSV
-          </button>
-        </div>
-
-        {/* Compact Single-Row Filter Toolbar (h-9) */}
-        <div className="filter-toolbar">
-          <div className="filter-search-row">
-            <div className="filter-search-wrap">
-              <Search size={13} color="var(--text-muted)" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-              <input
-                type="text"
-                className="filter-input"
-                placeholder="Buscar gasto o destinatario..."
-                value={searchQuery}
-                onChange={e => setSearchQuery && setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery && setSearchQuery('')}
-                  title="Limpiar búsqueda"
-                  style={{ position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex' }}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className={`secondary mobile-only mobile-filter-toggle ${showMobileFilters || activeSelectFiltersCount > 0 ? 'active' : ''}`}
-              onClick={() => setShowMobileFilters(prev => !prev)}
-            >
-              <SlidersHorizontal size={14} />
-              <span>Filtrar</span>
-              {activeSelectFiltersCount > 0 && (
-                <span className="mobile-filter-badge">{activeSelectFiltersCount}</span>
-              )}
-            </button>
-          </div>
-
-          <div className={`filter-selects-group ${showMobileFilters ? 'mobile-open' : ''}`}>
-            <select
-              className="filter-select"
-              value={categoryFilter}
-              onChange={e => {
-                setCategoryFilter(e.target.value);
-                setSubCategoryFilter('Todas');
-              }}
-              title="Categoría"
-            >
-              <option value="Todas">Categoría: Todas</option>
-              {uniqueCategories.map(cat => (
-                <option key={cat} value={cat}>{cat.replace(/_/g, ' ')}</option>
-              ))}
-            </select>
-
-            <select
-              className="filter-select"
-              value={subCategoryFilter}
-              onChange={e => setSubCategoryFilter(e.target.value)}
-              title="Subcategoría"
-              disabled={uniqueSubCategories.length === 0}
-            >
-              <option value="Todas">Subcategoría: Todas</option>
-              {uniqueSubCategories.map(subcat => (
-                <option key={subcat} value={subcat}>{subcat.replace(/_/g, ' ')}</option>
-              ))}
-            </select>
-
-            <select
-              className="filter-select"
-              value={paymentMethodFilter}
-              onChange={e => setPaymentMethodFilter(e.target.value)}
-              title="Método de Pago"
-            >
-              <option value="Todos">Pago: Todos</option>
-              <option value="Debito_Efectivo">Débito / Efectivo</option>
-              <option value="Tarjeta_Credito">Tarjeta de Crédito</option>
-            </select>
-
-            <select
-              className="filter-select"
-              value={sortBy}
-              onChange={e => setSortBy && setSortBy(e.target.value)}
-              title="Ordenar"
-            >
-              <option value="date_desc">Fecha ↓</option>
-              <option value="amount_desc">Monto ↓</option>
-              <option value="amount_asc">Monto ↑</option>
-            </select>
-          </div>
-        </div>
-
-        {hasActiveFilters && (
-          <div className="tabular-nums" style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem',
-            padding: '0.45rem 0.75rem',
-            marginBottom: '0.5rem',
-            borderRadius: '8px',
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid var(--border-subtle)',
-            fontSize: '0.78rem',
-            color: 'var(--text-secondary)'
-          }}>
-            <span>
-              Mostrando <b style={{ color: 'var(--text-main)' }}>{filteredGastos.length}</b> {filteredGastos.length === 1 ? 'movimiento' : 'movimientos'} · Subtotal: <b style={{ color: 'var(--text-main)' }}>${filteredSubtotal.toLocaleString('es-AR', { maximumFractionDigits: 0 })}</b>
-            </span>
-            <button
-              type="button"
-              className="ghost"
-              onClick={handleClearFilters}
-              style={{ height: '24px', padding: '0 0.5rem', fontSize: '0.72rem' }}
-            >
-              Limpiar
-            </button>
-          </div>
-        )}
-
-        {filteredGastos.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '3rem 1rem', color: 'var(--text-muted)' }}>
-            <AlertCircle size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.45 }} />
-            <p style={{ fontSize: '0.85rem' }}>No hay gastos para este período o filtro.</p>
-          </div>
-        ) : (
-          <div className="expense-table">
-            <AnimatePresence initial={false}>
-              {filteredGastos.map(g => {
-                const isCatActive = categoryFilter !== 'Todas' && g.categoria === categoryFilter;
-                const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
-                const foreignMeta = isForeign ? getCurrencyMeta(g.moneda_origen) : null;
-                const travelSub = isForeign ? formatTravelSubtitle(g) : null;
-                return (
-                  <motion.div
-                    layout="position"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.15 }}
-                    id={`expense-row-${g.id}`}
-                    className={`expense-row ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
-                    key={g.id}
-                  >
-                    <div className="expense-row-left">
-                      {isForeign && (
-                        <span className="expense-flag-badge" title={`${foreignMeta.label}${g.billetera_viaje ? ` · ${g.billetera_viaje}` : ''}`}>
-                          {foreignMeta.flag}
-                        </span>
-                      )}
-                      <span className="expense-row-title">{g.descripcion}</span>
-                      {g.metodo_pago === 'Tarjeta_Credito' && (
-                        g.tarjeta_banco
-                          ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={15} />
-                          : <CreditCard size={13} color="#71717A" title="Tarjeta de Crédito" style={{ flexShrink: 0 }} />
-                      )}
-                      <button
-                        type="button"
-                        className={`expense-row-pill ${isCatActive ? 'active' : ''}`}
-                        onClick={() => {
-                          if (categoryFilter === g.categoria && subCategoryFilter === g.subcategoria) {
-                            setCategoryFilter('Todas');
-                            setSubCategoryFilter('Todas');
-                          } else if (categoryFilter === g.categoria) {
-                            setSubCategoryFilter(g.subcategoria || 'Todas');
-                          } else {
-                            setCategoryFilter(g.categoria);
-                            setSubCategoryFilter('Todas');
-                          }
-                        }}
-                        title="Filtrar por esta categoría"
-                      >
-                        {(g.categoria || 'Otros').replace(/_/g, ' ')}
-                        {g.subcategoria && g.subcategoria !== 'Otros' && (
-                          <span style={{ color: 'var(--text-muted)' }}> / {g.subcategoria.replace(/_/g, ' ')}</span>
-                        )}
-                      </button>
-                    </div>
-
-                    <div className="expense-row-right">
-                      <span className="expense-row-date">
-                        {new Date(g.fecha).toLocaleDateString('es-AR', { month: 'short', day: 'numeric' })}
-                      </span>
-                      <div className="expense-amount-stack">
-                        <span className="expense-row-amount">
-                          ${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
-                        </span>
-                        {travelSub && (
-                          <span className="expense-origin-sub tabular-nums">
-                            {travelSub}
-                          </span>
-                        )}
-                      </div>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="icon-btn compact"
-                          onClick={() => setEditingGasto(g)}
-                          title="Editar o eliminar"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })}
-            </AnimatePresence>
-          </div>
-        )}
-      </motion.div>
-
       {/* Evolución Últimos 6 Meses */}
       <motion.div
         initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, delay: 0.2 }}
@@ -655,13 +783,13 @@ const Dashboard = ({
                   <div className="tabular-nums" style={{ fontSize: '0.68rem', color: isSelected ? 'var(--text-main)' : 'var(--text-muted)', fontWeight: isSelected ? 600 : 400 }}>
                     {item.total > 0 ? `$${item.total >= 1000 ? `${Math.round(item.total / 1000)}k` : Math.round(item.total)}` : '$0'}
                   </div>
-                  <div style={{ width: '100%', maxWidth: '40px', height: '115px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', padding: '2px' }}>
+                  <div style={{ width: '100%', maxWidth: '40px', height: '115px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', background: 'var(--bg-elevated)', borderRadius: '6px', padding: '2px' }}>
                     <div
                       style={{
                         width: '100%',
                         height: `${pct}%`,
                         borderRadius: '4px',
-                        background: isSelected ? '#5E6AD2' : '#27272A',
+                        background: isSelected ? 'var(--primary)' : 'var(--border-hover)',
                         transition: 'height 0.25s ease, background-color 0.15s ease'
                       }}
                     />
@@ -718,7 +846,7 @@ const Dashboard = ({
                       {Math.round(pct)}%
                     </span>
                   </div>
-                  <div style={{ width: '100%', height: '4px', background: 'rgba(255,255,255,0.07)', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: '100%', height: '4px', background: 'var(--border-subtle)', borderRadius: '999px', overflow: 'hidden' }}>
                     <div
                       style={{
                         width: `${Math.min(100, pct)}%`,

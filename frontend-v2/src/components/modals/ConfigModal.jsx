@@ -25,8 +25,8 @@ import BottomSheet from '../BottomSheet';
 
 const THEME_ORDER = ['zinc-dark', 'pure-light', 'rose-pastel'];
 const THEME_LABELS = {
-  'zinc-dark': 'Zinc Dark',
-  'pure-light': 'Blanco Claro',
+  'zinc-dark': 'Dark Carbón',
+  'pure-light': 'Claro Neutro',
   'rose-pastel': 'Rosa Pastel'
 };
 
@@ -36,9 +36,16 @@ export default function ConfigModal({
   categorias,
   setCategorias,
   currentUser,
-  setCurrentUser
+  setCurrentUser,
+  initialTab = 'categorias'
 }) {
-  const [activeTab, setActiveTab] = useState('categorias');
+  const [activeTab, setActiveTab] = useState(initialTab || 'categorias');
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
   const [localCats, setLocalCats] = useState(() => JSON.parse(JSON.stringify(categorias || [])));
   const [selectedCatId, setSelectedCatId] = useState(() => (categorias && categorias.length > 0 ? categorias[0].id : null));
   const [saving, setSaving] = useState(false);
@@ -853,33 +860,33 @@ export default function ConfigModal({
               <div className="theme-choice-grid">
                 <button
                   type="button"
-                  className={`theme-choice-card ${currentTheme === 'zinc-dark' ? 'active' : ''}`}
-                  onClick={() => handleChangeTheme('zinc-dark')}
+                  className={`theme-choice-card ${currentTheme === 'pure-light' ? 'active' : ''}`}
+                  onClick={() => handleChangeTheme('pure-light')}
                 >
                   <div>
-                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Zinc Dark</div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Oscuro minimalista</div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Claro Neutro</div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Blanco iOS minimalista</div>
                   </div>
                   <div className="theme-swatch-row">
-                    <span className="theme-swatch" style={{ background: '#09090B' }} />
-                    <span className="theme-swatch" style={{ background: '#5E6AD2' }} />
-                    <span className="theme-swatch" style={{ background: '#FAFAFA' }} />
+                    <span className="theme-swatch" style={{ background: '#F8F9FA' }} />
+                    <span className="theme-swatch" style={{ background: '#FFFFFF' }} />
+                    <span className="theme-swatch" style={{ background: '#111827' }} />
                   </div>
                 </button>
 
                 <button
                   type="button"
-                  className={`theme-choice-card ${currentTheme === 'pure-light' ? 'active' : ''}`}
-                  onClick={() => handleChangeTheme('pure-light')}
+                  className={`theme-choice-card ${currentTheme === 'zinc-dark' ? 'active' : ''}`}
+                  onClick={() => handleChangeTheme('zinc-dark')}
                 >
                   <div>
-                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Blanco Claro</div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Limpio y minimalista</div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Dark Carbón</div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Negro & esmeralda</div>
                   </div>
                   <div className="theme-swatch-row">
-                    <span className="theme-swatch" style={{ background: '#FFFFFF' }} />
-                    <span className="theme-swatch" style={{ background: '#4F46E5' }} />
-                    <span className="theme-swatch" style={{ background: '#18181B' }} />
+                    <span className="theme-swatch" style={{ background: '#09090B' }} />
+                    <span className="theme-swatch" style={{ background: '#141417' }} />
+                    <span className="theme-swatch" style={{ background: '#10B981' }} />
                   </div>
                 </button>
 
@@ -893,9 +900,9 @@ export default function ConfigModal({
                     <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Suave, claro y luminoso</div>
                   </div>
                   <div className="theme-swatch-row">
-                    <span className="theme-swatch" style={{ background: '#FFF7F9' }} />
+                    <span className="theme-swatch" style={{ background: '#FDF2F4' }} />
                     <span className="theme-swatch" style={{ background: '#DB5A8E' }} />
-                    <span className="theme-swatch" style={{ background: '#C084FC' }} />
+                    <span className="theme-swatch" style={{ background: '#FFFFFF' }} />
                   </div>
                 </button>
               </div>
