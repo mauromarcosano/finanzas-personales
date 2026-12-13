@@ -372,6 +372,15 @@ const initDB = async () => {
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS mp_oauth_states (
+        state VARCHAR(64) PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code_verifier TEXT,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
     await pool.query('ALTER TABLE gastos ADD COLUMN IF NOT EXISTS external_id TEXT;');
     await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_gastos_external_id ON gastos(external_id);');
     await pool.query("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS origen VARCHAR(30) DEFAULT 'manual';");

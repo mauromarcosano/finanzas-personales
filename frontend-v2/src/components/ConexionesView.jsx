@@ -41,6 +41,9 @@ export default function ConexionesView({
   const [mpBusy, setMpBusy] = useState(false);
   const [mpSyncing, setMpSyncing] = useState(false);
   const [mpConfigWarning, setMpConfigWarning] = useState(null);
+  const [showTokenPanel, setShowTokenPanel] = useState(false);
+  const [mpAccessToken, setMpAccessToken] = useState('');
+  const [connectingToken, setConnectingToken] = useState(false);
 
   const connectedCount =
     (currentUser?.telegram_linked ? 1 : 0) +
@@ -117,6 +120,7 @@ export default function ConexionesView({
       if (res.ok) {
         toast.success('Mercado Pago desvinculado');
         setMpConfigWarning(null);
+        setShowTokenPanel(false);
         if (onRefreshMpStatus) await onRefreshMpStatus();
       } else {
         toast.error('No se pudo desvincular Mercado Pago');
@@ -125,6 +129,34 @@ export default function ConexionesView({
       toast.error('Error de conexión');
     } finally {
       setMpBusy(false);
+    }
+  };
+
+  const handleConnectMpToken = async (e) => {
+    e.preventDefault();
+    const token = mpAccessToken.trim();
+    if (!token) return;
+    setConnectingToken(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/mercadopago/connect-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accessToken: token })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'No se pudo conectar con ese Access Token');
+        return;
+      }
+      setMpAccessToken('');
+      setShowTokenPanel(false);
+      toast.success('Mercado Pago conectado');
+      if (onRefreshMpStatus) await onRefreshMpStatus();
+      if (onRefreshData) await onRefreshData();
+    } catch (err) {
+      toast.error('Error de conexión con el servidor');
+    } finally {
+      setConnectingToken(false);
     }
   };
 
@@ -215,7 +247,7 @@ export default function ConexionesView({
             </div>
             <div className="conn-tile-name">Mercado Pago</div>
             <div className="conn-tile-sub">
-              {mpStatus?.connected ? 'OAuth activo' : 'Sin vincular'}
+              {mpStatus?.connected ? (mpStatus.authMode === 'token' ? 'Token activo' : 'OAuth activo') : 'Sin vincular'}
             </div>
           </button>
 
@@ -388,6 +420,80 @@ export default function ConexionesView({
               <ExternalLink size={15} />
               <span>{mpBusy ? 'Preparando autorización...' : 'Vincular Mercado Pago'}</span>
             </button>
+
+            <button
+              type="button"
+              className="secondary"
+              style={{
+                width: '100%',
+                minHeight: '36px',
+                borderRadius: '10px',
+                fontSize: '0.76rem',
+                justifyContent: 'center'
+              }}
+              onClick={() => setShowTokenPanel(prev => !prev)}
+            >
+              <KeyRound size={13} />
+              <span>¿Error al vincular o sos dueño de la app? Conectar con Access Token</span>
+            </button>
+
+            {showTokenPanel && (
+              <div className="conn-webhook-drawer" style={{ marginTop: '0.1rem' }}>
+                <div style={{ fontSize: '0.74rem', lineHeight: 1.45, color: 'var(--text-secondary)', marginBottom: '0.55rem' }}>
+                  En Mercado Pago Developers → Tus integraciones → tu app → <strong>Credenciales de producción</strong>, copiá el <strong>Access Token</strong> (<code>APP_USR-...</code>).
+                </div>
+                <form onSubmit={handleConnectMpToken} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', marginBottom: '0.65rem' }}>
+                  <input
+                    type="password"
+                    value={mpAccessToken}
+                    onChange={(e) => setMpAccessToken(e.target.value)}
+                    placeholder="APP_USR-..."
+                    autoComplete="off"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      height: '42px',
+                      padding: '0 0.75rem',
+                      borderRadius: '10px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-color)',
+                      color: 'var(--text-main)',
+                      fontSize: '16px',
+                      fontFamily: 'monospace'
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="primary"
+                    style={{ height: '42px', borderRadius: '10px', padding: '0 0.9rem', flexShrink: 0 }}
+                    disabled={connectingToken || !mpAccessToken.trim()}
+                  >
+                    {connectingToken ? 'Conectando...' : 'Conectar'}
+                  </button>
+                </form>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', borderTop: '1px solid var(--border-color)', paddingTop: '0.5rem' }}>
+                  <div style={{ marginBottom: '0.3rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <span>Redirect URI configurada:</span>
+                    {mpStatus?.clientIdPreview && (
+                      <span className="tabular-nums">App ID: <code>{mpStatus.clientIdPreview}</code></span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <code className="conn-code-cmd" style={{ fontSize: '0.68rem', wordBreak: 'break-all', flex: 1, minWidth: 0 }}>
+                      {mpStatus?.redirectUri || MP_CONFIG.redirectUri}
+                    </code>
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ height: '28px', padding: '0 0.55rem', fontSize: '0.7rem' }}
+                      onClick={() => copyText(mpStatus?.redirectUri || MP_CONFIG.redirectUri, 'Redirect URI copiada')}
+                    >
+                      <Copy size={11} /> Copiar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {mpConfigWarning && (
               <div className="conn-mp-notice">

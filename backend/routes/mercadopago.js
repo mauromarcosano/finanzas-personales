@@ -28,6 +28,9 @@ const getMpConfig = () => {
   const backendUrl = (process.env.BACKEND_URL || 'https://finanzas-personales-ynr1.onrender.com').replace(/\/+$/, '');
   const redirectUri = (process.env.MP_REDIRECT_URI || `${backendUrl}/api/mercadopago/callback`).trim();
   const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const authBaseUrl = (process.env.MP_AUTH_BASE_URL || 'https://auth.mercadopago.com.ar/authorization').trim();
+  const usePkce = String(process.env.MP_USE_PKCE || '').trim().toLowerCase() === 'true';
+  const clientIdPreview = clientId.length > 6 ? `${clientId.slice(0, 4)}…${clientId.slice(-3)}` : clientId;
 
   const missing = [];
   if (isPlaceholder(clientId)) missing.push('MP_CLIENT_ID');
@@ -38,6 +41,9 @@ const getMpConfig = () => {
     clientSecret,
     redirectUri,
     frontendUrl,
+    authBaseUrl,
+    usePkce,
+    clientIdPreview,
     missing,
     configured: missing.length === 0
   };
@@ -151,9 +157,17 @@ const exchangeOAuthToken = async (params) => {
 };
 
 const refreshTokenIfNeeded = async (pool, integration, cfg) => {
+  if (!integration.refresh_token || !String(integration.refresh_token).trim()) {
+    return integration;
+  }
+
   const expiresAtMs = new Date(integration.expires_at).getTime();
   if (Number.isFinite(expiresAtMs) && expiresAtMs - Date.now() > 10 * 60 * 1000) {
     return integration;
+  }
+
+  if (!cfg.configured) {
+    throw new Error(`Faltan configurar ${cfg.missing.join(', ')} para renovar el token OAuth.`);
   }
 
   const refreshed = await exchangeOAuthToken({
@@ -185,25 +199,41 @@ const refreshTokenIfNeeded = async (pool, integration, cfg) => {
   };
 };
 
+const fetchMpPayments = async (accessToken, url) => {
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json'
+    }
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+};
+
 const syncIntegrationRow = async (pool, integrationRow, cfg) => {
   const fresh = await refreshTokenIfNeeded(pool, integrationRow, cfg);
 
-  const searchRes = await fetch(
-    'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&limit=30',
-    {
-      headers: {
-        Authorization: `Bearer ${fresh.access_token}`,
-        Accept: 'application/json'
-      }
+  const primaryUrl = `https://api.mercadopago.com/v1/payments/search?payer.id=${encodeURIComponent(fresh.mp_user_id)}&status=approved&sort=date_created&criteria=desc&limit=30`;
+  const fallbackUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&limit=30';
+
+  let searchResp = await fetchMpPayments(fresh.access_token, primaryUrl);
+  let results = searchResp.ok && Array.isArray(searchResp.data?.results) ? searchResp.data.results : [];
+
+  if (!searchResp.ok || results.length === 0) {
+    const fallbackResp = await fetchMpPayments(fresh.access_token, fallbackUrl);
+    if (fallbackResp.ok) {
+      searchResp = fallbackResp;
+      results = Array.isArray(fallbackResp.data?.results) ? fallbackResp.data.results : [];
+    } else if (!searchResp.ok) {
+      searchResp = fallbackResp;
     }
-  );
-  const searchData = await searchRes.json().catch(() => ({}));
-  if (!searchRes.ok) {
-    const errMsg = searchData?.message || searchData?.error || `HTTP ${searchRes.status}`;
+  }
+
+  if (!searchResp.ok) {
+    const errMsg = searchResp.data?.message || searchResp.data?.error || `HTTP ${searchResp.status}`;
     throw new Error(`Error consultando pagos de Mercado Pago: ${errMsg}`);
   }
 
-  const results = Array.isArray(searchData.results) ? searchData.results : [];
   const outgoing = results.filter(p => isOutgoingMpExpense(p, fresh.mp_user_id));
 
   let userMeta = { telegram_chat_id: 0, google_sheet_id: null };
@@ -268,7 +298,7 @@ const syncIntegrationRow = async (pool, integrationRow, cfg) => {
 
 const syncAllMercadoPagoIntegrations = async () => {
   const cfg = getMpConfig();
-  if (!cfg.configured || !deps.pool) {
+  if (!deps.pool) {
     return { configured: cfg.configured, syncedUsers: 0, importedTotal: 0 };
   }
   if (deps.ensureDBReady) await deps.ensureDBReady();
@@ -278,6 +308,11 @@ const syncAllMercadoPagoIntegrations = async () => {
   const results = [];
 
   for (const row of allRes.rows) {
+    const isOAuthRow = Boolean(row.refresh_token && String(row.refresh_token).trim());
+    if (isOAuthRow && !cfg.configured) {
+      results.push({ ok: false, userId: row.user_id, error: 'OAuth sin configurar en entorno' });
+      continue;
+    }
     try {
       const r = await syncIntegrationRow(deps.pool, row, cfg);
       importedTotal += r.importedCount;
@@ -289,7 +324,7 @@ const syncAllMercadoPagoIntegrations = async () => {
   }
 
   return {
-    configured: true,
+    configured: cfg.configured,
     syncedUsers: allRes.rows.length,
     importedTotal,
     results
@@ -302,18 +337,36 @@ router.get('/status', async (req, res) => {
     if (deps.ensureDBReady) await deps.ensureDBReady();
     const cfg = getMpConfig();
     const rowRes = await deps.pool.query(
-      `SELECT id, user_id, mp_user_id, mp_nickname, mp_email, expires_at, last_sync_at, created_at
+      `SELECT id, user_id, mp_user_id, mp_nickname, mp_email, expires_at, last_sync_at, created_at,
+              (COALESCE(refresh_token, '') <> '') AS has_refresh_token
        FROM mp_integrations
        WHERE user_id = $1
        LIMIT 1;`,
       [req.userId]
     );
-    const integration = rowRes.rows[0] || null;
+    const rawIntegration = rowRes.rows[0] || null;
+    const authMode = rawIntegration ? (rawIntegration.has_refresh_token ? 'oauth' : 'token') : null;
+    const integration = rawIntegration
+      ? {
+          id: rawIntegration.id,
+          user_id: rawIntegration.user_id,
+          mp_user_id: rawIntegration.mp_user_id,
+          mp_nickname: rawIntegration.mp_nickname,
+          mp_email: rawIntegration.mp_email,
+          expires_at: rawIntegration.expires_at,
+          last_sync_at: rawIntegration.last_sync_at,
+          created_at: rawIntegration.created_at
+        }
+      : null;
     res.json({
       configured: cfg.configured,
       missing: cfg.missing,
       redirectUri: cfg.redirectUri,
+      authBaseUrl: cfg.authBaseUrl,
+      usePkce: cfg.usePkce,
+      clientIdPreview: cfg.configured ? cfg.clientIdPreview : null,
       connected: Boolean(integration),
+      authMode,
       integration
     });
   } catch (err) {
@@ -325,6 +378,7 @@ router.get('/status', async (req, res) => {
 // GET /api/mercadopago/authorize
 router.get('/authorize', async (req, res) => {
   try {
+    if (deps.ensureDBReady) await deps.ensureDBReady();
     const cfg = getMpConfig();
     if (!cfg.configured) {
       return res.json({
@@ -335,19 +389,20 @@ router.get('/authorize', async (req, res) => {
       });
     }
 
-    const secret = deps.jwtSecret;
-    if (!secret) {
-      return res.status(500).json({ error: 'JWT secret no inicializado en el servidor.' });
+    await deps.pool.query('DELETE FROM mp_oauth_states WHERE expires_at < NOW();');
+
+    const state = crypto.randomBytes(16).toString('hex');
+    let codeVerifier = null;
+    let codeChallenge = null;
+    if (cfg.usePkce) {
+      codeVerifier = crypto.randomBytes(48).toString('base64url');
+      codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
     }
 
-    const state = jwt.sign(
-      {
-        purpose: 'mp_oauth',
-        userId: req.userId,
-        nonce: crypto.randomBytes(12).toString('hex')
-      },
-      secret,
-      { expiresIn: '15m' }
+    await deps.pool.query(
+      `INSERT INTO mp_oauth_states (state, user_id, code_verifier, expires_at)
+       VALUES ($1, $2, $3, NOW() + INTERVAL '15 minutes');`,
+      [state, req.userId, codeVerifier]
     );
 
     const params = new URLSearchParams({
@@ -358,9 +413,16 @@ router.get('/authorize', async (req, res) => {
       redirect_uri: cfg.redirectUri
     });
 
+    if (cfg.usePkce && codeChallenge) {
+      params.set('code_challenge', codeChallenge);
+      params.set('code_challenge_method', 'S256');
+    }
+
     res.json({
       configured: true,
-      authUrl: `https://auth.mercadopago.com/authorization?${params.toString()}`
+      authUrl: `${cfg.authBaseUrl}?${params.toString()}`,
+      redirectUri: cfg.redirectUri,
+      usePkce: cfg.usePkce
     });
   } catch (err) {
     console.error('Error en GET /api/mercadopago/authorize:', err);
@@ -368,7 +430,7 @@ router.get('/authorize', async (req, res) => {
   }
 });
 
-// GET /api/mercadopago/callback (ruta pública validada con JWT en state)
+// GET /api/mercadopago/callback (ruta pública validada con state en DB o JWT fallback)
 router.get('/callback', async (req, res) => {
   const cfg = getMpConfig();
   const buildRedirect = (params) => {
@@ -392,24 +454,44 @@ router.get('/callback', async (req, res) => {
       return res.redirect(buildRedirect({ mp_status: 'error', mp_reason: 'Credenciales de Mercado Pago sin configurar' }));
     }
 
-    let decoded;
-    try {
-      decoded = jwt.verify(rawState, deps.jwtSecret);
-    } catch (_) {
+    let targetUserId = null;
+    let codeVerifier = null;
+
+    const stateRes = await deps.pool.query(
+      `DELETE FROM mp_oauth_states
+       WHERE state = $1 AND expires_at > NOW()
+       RETURNING user_id, code_verifier;`,
+      [rawState]
+    );
+
+    if (stateRes.rows.length > 0) {
+      targetUserId = stateRes.rows[0].user_id;
+      codeVerifier = stateRes.rows[0].code_verifier || null;
+    } else if (rawState.includes('.') && deps.jwtSecret) {
+      try {
+        const decoded = jwt.verify(rawState, deps.jwtSecret);
+        if (decoded && decoded.purpose === 'mp_oauth' && decoded.userId) {
+          targetUserId = decoded.userId;
+        }
+      } catch (_) {}
+    }
+
+    if (!targetUserId) {
       return res.redirect(buildRedirect({ mp_status: 'error', mp_reason: 'Sesión OAuth vencida o inválida' }));
     }
 
-    if (!decoded || decoded.purpose !== 'mp_oauth' || !decoded.userId) {
-      return res.redirect(buildRedirect({ mp_status: 'error', mp_reason: 'State OAuth inválido' }));
-    }
-
-    const tokenData = await exchangeOAuthToken({
+    const tokenPayload = {
       client_id: cfg.clientId,
       client_secret: cfg.clientSecret,
       grant_type: 'authorization_code',
       code,
       redirect_uri: cfg.redirectUri
-    });
+    };
+    if (codeVerifier) {
+      tokenPayload.code_verifier = codeVerifier;
+    }
+
+    const tokenData = await exchangeOAuthToken(tokenPayload);
 
     const meRes = await fetch('https://api.mercadopago.com/users/me', {
       headers: {
@@ -437,7 +519,7 @@ router.get('/callback', async (req, res) => {
          expires_at = EXCLUDED.expires_at,
          updated_at = CURRENT_TIMESTAMP;`,
       [
-        decoded.userId,
+        targetUserId,
         Number(meData.id),
         meData.nickname || null,
         meData.email || null,
@@ -454,24 +536,91 @@ router.get('/callback', async (req, res) => {
   }
 });
 
+// POST /api/mercadopago/connect-token (conexión directa con Access Token de producción APP_USR-...)
+router.post('/connect-token', async (req, res) => {
+  try {
+    if (deps.ensureDBReady) await deps.ensureDBReady();
+    const accessToken = String(req.body?.accessToken || '').trim();
+
+    if (!accessToken) {
+      return res.status(400).json({ error: 'Ingresá tu Access Token de producción de Mercado Pago.' });
+    }
+    if (/^TEST-/i.test(accessToken)) {
+      return res.status(400).json({
+        error: 'Pegaste un token de prueba (TEST-...). Usá el Access Token de producción (APP_USR-...) desde Credenciales de producción.'
+      });
+    }
+
+    const meRes = await fetch('https://api.mercadopago.com/users/me', {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json'
+      }
+    });
+    const meData = await meRes.json().catch(() => ({}));
+    if (!meRes.ok || !meData.id) {
+      return res.status(400).json({
+        error: 'Mercado Pago rechazó ese token. Verificá que sea un Access Token de producción válido (APP_USR-...).'
+      });
+    }
+
+    await deps.pool.query(
+      `INSERT INTO mp_integrations (user_id, mp_user_id, mp_nickname, mp_email, access_token, refresh_token, expires_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, '', '2099-01-01T00:00:00.000Z', CURRENT_TIMESTAMP)
+       ON CONFLICT (user_id) DO UPDATE SET
+         mp_user_id = EXCLUDED.mp_user_id,
+         mp_nickname = EXCLUDED.mp_nickname,
+         mp_email = EXCLUDED.mp_email,
+         access_token = EXCLUDED.access_token,
+         refresh_token = '',
+         expires_at = EXCLUDED.expires_at,
+         updated_at = CURRENT_TIMESTAMP;`,
+      [
+        req.userId,
+        Number(meData.id),
+        meData.nickname || null,
+        meData.email || null,
+        accessToken
+      ]
+    );
+
+    res.json({
+      ok: true,
+      connected: true,
+      authMode: 'token',
+      integration: {
+        mp_user_id: Number(meData.id),
+        mp_nickname: meData.nickname || null,
+        mp_email: meData.email || null
+      }
+    });
+  } catch (err) {
+    console.error('Error en POST /api/mercadopago/connect-token:', err);
+    res.status(500).json({ error: 'No se pudo validar o guardar el Access Token de Mercado Pago' });
+  }
+});
+
 // POST /api/mercadopago/sync
 router.post('/sync', async (req, res) => {
   try {
     if (deps.ensureDBReady) await deps.ensureDBReady();
     const cfg = getMpConfig();
-    if (!cfg.configured) {
-      return res.status(400).json({
-        error: `Falta configurar ${cfg.missing.join(', ')} en las variables de entorno del backend.`,
-        missing: cfg.missing
-      });
-    }
 
     const intRes = await deps.pool.query('SELECT * FROM mp_integrations WHERE user_id = $1 LIMIT 1;', [req.userId]);
     if (intRes.rows.length === 0) {
       return res.status(404).json({ error: 'Tu cuenta de Mercado Pago no está vinculada.' });
     }
 
-    const syncResult = await syncIntegrationRow(deps.pool, intRes.rows[0], cfg);
+    const integrationRow = intRes.rows[0];
+    const hasRefreshToken = Boolean(integrationRow.refresh_token && String(integrationRow.refresh_token).trim());
+    if (hasRefreshToken && !cfg.configured) {
+      return res.status(400).json({
+        error: `Falta configurar ${cfg.missing.join(', ')} en las variables de entorno del backend.`,
+        missing: cfg.missing
+      });
+    }
+
+    const syncResult = await syncIntegrationRow(deps.pool, integrationRow, cfg);
     res.json({ ok: true, ...syncResult });
   } catch (err) {
     console.error('Error en POST /api/mercadopago/sync:', err);
