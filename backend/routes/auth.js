@@ -6,6 +6,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const {
   ALLOWED_THEMES,
+  ALLOWED_AVATARS,
   generateWebhookToken,
   seedNewUserDefaults
 } = require('../services/users.service');
@@ -62,6 +63,7 @@ const serializeUser = (user) => ({
   display_name: user.display_name,
   role: user.role,
   theme: user.theme || 'zinc-dark',
+  avatar: user.avatar || null,
   travel_config: user.travel_config || null,
   telegram_linked: Boolean(user.telegram_chat_id),
   webhook_token: user.webhook_token || null,
@@ -181,7 +183,7 @@ router.post('/login', async (req, res) => {
 router.get('/me', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, username, display_name, role, theme, travel_config, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
+      'SELECT id, username, display_name, role, theme, avatar, travel_config, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
       [req.userId]
     );
     if (result.rows.length === 0) {
@@ -211,6 +213,27 @@ router.put('/theme', async (req, res) => {
     res.json({ success: true, theme: result.rows[0].theme });
   } catch (error) {
     console.error('Error actualizando tema:', error);
+    res.status(500).json({ error: 'Error interno del servidor' });
+  }
+});
+
+// Cambiar avatar Memoji 3D del usuario actual
+router.put('/avatar', async (req, res) => {
+  const { avatar } = req.body || {};
+  if (!ALLOWED_AVATARS.has(avatar)) {
+    return res.status(400).json({ error: 'Avatar inválido.' });
+  }
+  try {
+    const result = await pool.query(
+      'UPDATE users SET avatar = $1 WHERE id = $2 RETURNING avatar;',
+      [avatar, req.userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+    res.json({ success: true, avatar: result.rows[0].avatar });
+  } catch (error) {
+    console.error('Error actualizando avatar:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
   }
 });
@@ -339,7 +362,7 @@ const requireAdmin = (req, res, next) => {
 router.get('/users', requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, username, display_name, role, theme, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at
+      `SELECT id, username, display_name, role, theme, avatar, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at
        FROM users
        ORDER BY id ASC;`
     );

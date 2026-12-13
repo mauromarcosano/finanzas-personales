@@ -10,6 +10,7 @@ import {
   Check
 } from 'lucide-react';
 import { API_BASE } from '../config';
+import UserAvatar from './UserAvatar';
 import { STORAGE_TOKEN_KEY } from '../apiInterceptor';
 
 const LAST_USER_KEY = 'billetera_last_username';
@@ -220,7 +221,7 @@ const AuthLockScreen = ({ onAuthenticated }) => {
           <form onSubmit={handleUnlockForm} className="auth-lock-form">
             {!isEditingUser && username.trim() ? (
               <div className="auth-user-pill">
-                <span className="auth-user-avatar">{userInitial}</span>
+                <UserAvatar user={{ username: cleanUserLabel }} size={26} showRing={false} />
                 <span className="auth-user-handle">@{cleanUserLabel}</span>
                 <button
                   type="button"

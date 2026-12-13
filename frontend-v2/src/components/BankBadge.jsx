@@ -1,4 +1,19 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+
+export const BANK_LOGO_MAP = {
+  macro: '/banks/macro.jpg',
+  santander: '/banks/santander.jpg',
+  mercadopago: '/banks/mercadopago.jpg',
+  galicia: '/banks/galicia.jpg',
+  bbva: '/banks/bbva.jpg',
+  nacion: '/banks/nacion.jpg',
+  provincia: '/banks/provincia.jpg',
+  icbc: '/banks/icbc.jpg',
+  brubank: '/banks/brubank.jpg',
+  uala: '/banks/uala.jpg',
+  naranja: '/banks/naranja.jpg',
+  amex: '/banks/amex.jpg'
+};
 
 export const BANKS_CATALOG = [
   { id: 'macro', label: 'Banco Macro', color: '#003B71' },
@@ -124,6 +139,14 @@ const BankBadge = ({ banco = 'otra', nombre = '', size = 18, showName = false })
   const meta = getBankMeta(banco);
   const normalized = meta.id;
   const titleText = nombre || meta.label;
+  const logoSrc = BANK_LOGO_MAP[normalized] || null;
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [logoSrc]);
+
+  const radius = Math.max(4, Math.round(size * 0.24));
 
   return (
     <span
@@ -136,20 +159,42 @@ const BankBadge = ({ banco = 'otra', nombre = '', size = 18, showName = false })
         flexShrink: 0
       }}
     >
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 20 20"
-        aria-label={titleText}
-        style={{
-          display: 'block',
-          borderRadius: Math.max(3, Math.round(size * 0.22)),
-          border: '1px solid rgba(255, 255, 255, 0.14)',
-          flexShrink: 0
-        }}
-      >
-        {renderBankGlyph(normalized)}
-      </svg>
+      {logoSrc && !imgError ? (
+        <img
+          src={logoSrc}
+          alt={titleText}
+          width={size}
+          height={size}
+          loading="lazy"
+          decoding="async"
+          className="bank-logo-img"
+          onError={() => setImgError(true)}
+          style={{
+            width: `${size}px`,
+            height: `${size}px`,
+            borderRadius: `${radius}px`,
+            objectFit: 'cover',
+            display: 'block',
+            border: '1px solid rgba(255, 255, 255, 0.14)',
+            flexShrink: 0
+          }}
+        />
+      ) : (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 20 20"
+          aria-label={titleText}
+          style={{
+            display: 'block',
+            borderRadius: radius,
+            border: '1px solid rgba(255, 255, 255, 0.14)',
+            flexShrink: 0
+          }}
+        >
+          {renderBankGlyph(normalized)}
+        </svg>
+      )}
       {showName && (
         <span style={{ fontSize: '0.78rem', color: 'var(--text-main)', fontWeight: 500, whiteSpace: 'nowrap' }}>
           {titleText}

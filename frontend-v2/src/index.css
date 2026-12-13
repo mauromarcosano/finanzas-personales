@@ -5585,3 +5585,210 @@ button.icon-btn.compact {
     max-height: 42dvh;
   }
 }
+
+/* =========================================================
+   3D MEMOJI AVATARS, REAL BANK LOGOS & iOS MICRO-ANIMATIONS
+   ========================================================= */
+.user-avatar-img,
+.user-avatar-fallback {
+  border-radius: 999px;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-weight: 700;
+  color: var(--text-main);
+  background: var(--bg-elevated);
+}
+
+.user-avatar-ring {
+  border: 1.5px solid var(--border-hover);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+
+.avatar-picker-section {
+  margin-top: 0.85rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.avatar-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 0.55rem;
+}
+
+.avatar-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  overflow-x: auto;
+  padding: 0.2rem 0.1rem 0.3rem;
+}
+
+.avatar-pick-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.35rem 0.42rem;
+  border-radius: 13px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.15s ease;
+}
+
+.avatar-pick-btn.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+  background: var(--bg-surface);
+}
+
+.avatar-pick-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-pick-label {
+  font-size: 0.67rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.avatar-pick-btn.active .avatar-pick-label {
+  color: var(--text-main);
+}
+
+.avatar-pick-check {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="forest-gold"] .avatar-pick-check {
+  color: #07110E;
+}
+
+.bank-logo-img {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  transition: transform 0.15s ease;
+}
+
+/* Tactile iOS spring tap feedback */
+.ios-avatar-btn,
+.conn-tile,
+.ios-theme-card,
+.ios-settings-row,
+.card-pill,
+.ux-chip,
+.mobile-fab-btn {
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ios-avatar-btn:active,
+.conn-tile:active,
+.ios-theme-card:active,
+.ios-settings-row:active,
+.card-pill:active,
+.ux-chip:active,
+.avatar-pick-btn:active,
+.mobile-fab-btn:active {
+  transform: scale(0.96);
+}
+
+/* GPU-only staggered list row entrance & sheet entrance */
+@keyframes iosRowIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ios-movement-row-animated {
+  animation: iosRowIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes iosSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-content {
+  animation: iosSheetIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Smooth SVG Donut ring transitions */
+.donut-segment {
+  transition: stroke-dashoffset 0.65s cubic-bezier(0.22, 1, 0.36, 1), stroke-dasharray 0.65s cubic-bezier(0.22, 1, 0.36, 1), stroke-width 0.18s ease, opacity 0.18s ease;
+}
+
+/* Living emerald pulse on connected integrations */
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+.conn-connected-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10B981;
+  animation: livePulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-movement-row-animated,
+  .modal-content,
+  .conn-connected-pill::before {
+    animation: none !important;
+  }
+
+  .donut-segment,
+  .ios-avatar-btn,
+  .conn-tile,
+  .ios-theme-card,
+  .ios-settings-row,
+  .card-pill,
+  .ux-chip,
+  .avatar-pick-btn,
+  .mobile-fab-btn {
+    transition: none !important;
+  }
+}

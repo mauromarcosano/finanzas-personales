@@ -15,6 +15,7 @@ import {
   Palette
 } from 'lucide-react';
 import { getCurrencyMeta } from '../services/currencyService';
+import UserAvatar, { AVATAR_CATALOG, resolveUserAvatarId } from './UserAvatar';
 
 const THEME_CARDS = [
   {
@@ -59,6 +60,7 @@ export default function AjustesView({
   currentUser,
   activeTheme,
   onChangeTheme,
+  onChangeAvatar,
   travelConfig,
   onOpenConfigTab,
   onOpenBudgets,
@@ -72,26 +74,57 @@ export default function AjustesView({
   onLockSession
 }) {
   const displayName = currentUser?.display_name || currentUser?.username || 'Mi Cuenta';
-  const initial = displayName.charAt(0).toUpperCase();
+  const activeAvatarId = resolveUserAvatarId(currentUser);
   const isAdmin = currentUser?.role === 'admin';
   const travelMeta = getCurrencyMeta(travelConfig?.currency || 'BRL');
 
   return (
     <div className="ios-view-stack">
-      {/* Perfil */}
-      <section className="ios-card ios-profile-card">
-        <div className="ios-profile-avatar">{initial}</div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-main)' }}>
-              {displayName}
-            </h2>
-            {isAdmin && (
-              <span className="ios-mini-pill">Admin</span>
-            )}
+      {/* Perfil + Memoji 3D */}
+      <section className="ios-card">
+        <div className="ios-profile-card" style={{ padding: 0, border: 'none', background: 'transparent', boxShadow: 'none' }}>
+          <UserAvatar user={currentUser} size={56} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                {displayName}
+              </h2>
+              {isAdmin && (
+                <span className="ios-mini-pill">Admin</span>
+              )}
+            </div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+              @{currentUser?.username || 'usuario'} · {currentUser?.telegram_linked ? 'Telegram vinculado' : 'Telegram sin vincular'}
+            </div>
           </div>
-          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-            @{currentUser?.username || 'usuario'} · {currentUser?.telegram_linked ? 'Telegram vinculado' : 'Telegram sin vincular'}
+        </div>
+
+        <div className="avatar-picker-section">
+          <div className="avatar-picker-header">
+            <span>Tu Memoji 3D</span>
+            <span style={{ color: 'var(--text-muted)' }}>Tocá para cambiar</span>
+          </div>
+          <div className="avatar-picker-row no-scrollbar">
+            {AVATAR_CATALOG.map(av => {
+              const isSelected = activeAvatarId === av.id;
+              return (
+                <button
+                  key={av.id}
+                  type="button"
+                  className={`avatar-pick-btn ${isSelected ? 'active' : ''}`}
+                  onClick={() => onChangeAvatar && onChangeAvatar(av.id)}
+                  title={av.label}
+                >
+                  <img src={av.src} alt={av.label} className="avatar-pick-img" />
+                  <span className="avatar-pick-label">{av.label}</span>
+                  {isSelected && (
+                    <span className="avatar-pick-check">
+                      <Check size={9} strokeWidth={3} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>

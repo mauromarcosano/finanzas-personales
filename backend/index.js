@@ -254,6 +254,7 @@ const initDB = async () => {
       await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS cotizacion_aplicada NUMERIC(12,4);`);
       await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS billetera_viaje VARCHAR(60);`);
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS travel_config JSONB;`);
+      await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar VARCHAR(60);`);
       await pool.query(`
         UPDATE compras_tarjeta
         SET tarjeta_id = (SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1)

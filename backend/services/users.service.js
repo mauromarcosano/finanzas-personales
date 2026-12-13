@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 
 const ALLOWED_THEMES = new Set(['zinc-dark', 'pure-light', 'rose-pastel', 'forest-gold']);
+const ALLOWED_AVATARS = new Set(['mauro', 'luli', 'cool', 'chic', 'astro', 'cat']);
 
 const DEFAULT_CATEGORIES = [
   { id: 'Supermercado_y_Alimentacion', label: 'Supermercado y Alimentación', subcategorias: [{ id: 'Compra_Fuerte_Mes', label: 'Compra Fuerte Mes' }, { id: 'Carniceria_Verduleria', label: 'Carnicería/Verdulería' }, { id: 'Panaderia', label: 'Panadería' }] },
@@ -118,6 +119,7 @@ const getUserByWebhookSecret = async (pool, secret) => {
 
 module.exports = {
   ALLOWED_THEMES,
+  ALLOWED_AVATARS,
   DEFAULT_CATEGORIES,
   generateWebhookToken,
   seedNewUserDefaults,

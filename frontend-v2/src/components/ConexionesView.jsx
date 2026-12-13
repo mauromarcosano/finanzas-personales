@@ -258,7 +258,7 @@ export default function ConexionesView({
           >
             <div className="conn-tile-top">
               <span className="conn-tile-icon" style={{ background: 'rgba(238, 49, 88, 0.14)', color: '#EE3158' }}>
-                <Wallet size={17} />
+                <BankBadge banco="uala" size={22} />
               </span>
               {currentUser?.webhook_token && <RefreshCw size={13} className="conn-sync-dot" />}
             </div>

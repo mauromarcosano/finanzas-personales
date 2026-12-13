@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Wallet, Bell, Plus, CreditCard, Link2, LayoutGrid } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { toast } from 'sonner';
 import './index.css';
 
@@ -7,6 +8,7 @@ import Dashboard from './components/Dashboard';
 import TarjetasBandeja from './components/TarjetasBandeja';
 import ConexionesView from './components/ConexionesView';
 import AjustesView from './components/AjustesView';
+import UserAvatar from './components/UserAvatar';
 import CreateModal from './components/modals/CreateModal';
 import EditModal from './components/modals/EditModal';
 import AiModal from './components/modals/AiModal';
@@ -91,6 +93,30 @@ function App() {
     }
   };
 
+  const handleChangeAvatar = async (avatarId) => {
+    const cleanUsername = String(currentUser?.username || '').toLowerCase().trim();
+    if (cleanUsername) {
+      try {
+        localStorage.setItem(`billetera_avatar_${cleanUsername}`, avatarId);
+      } catch (_) {}
+    }
+    setCurrentUser(prev => (prev ? { ...prev, avatar: avatarId } : { avatar: avatarId }));
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/avatar`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ avatar: avatarId })
+      });
+      if (res.ok) {
+        toast.success('Avatar 3D actualizado');
+      } else {
+        toast.error('No se pudo guardar el avatar en el servidor');
+      }
+    } catch (_) {
+      toast.error('Error de conexión');
+    }
+  };
+
   const fetchMonthlyStats = async (targetDate = currentDate) => {
     try {
       const month = targetDate.getMonth() + 1;
@@ -155,6 +181,11 @@ function App() {
       if (res.ok) {
         const user = await res.json();
         setCurrentUser(user);
+        if (user?.avatar && user?.username) {
+          try {
+            localStorage.setItem(`billetera_avatar_${String(user.username).toLowerCase().trim()}`, user.avatar);
+          } catch (_) {}
+        }
         if (user?.travel_config) {
           setTravelConfig(saveTravelConfigLocal(user.travel_config));
         }
@@ -702,7 +733,7 @@ function App() {
             onClick={() => setCurrentTab('ajustes')}
             title={`Cuenta: ${userDisplayName} — Ajustes y Tema`}
           >
-            <span className="ios-avatar-circle">{userInitial}</span>
+            <UserAvatar user={currentUser} size={32} />
             <span className="desktop-only ios-avatar-name">{userDisplayName}</span>
           </button>
 
@@ -718,114 +749,125 @@ function App() {
         </div>
       </header>
 
-      {currentTab === 'tarjetas' && (
-        <TarjetasBandeja 
-          cuotasPendientes={cuotasPendientes}
-          fetchCuotas={fetchCuotas}
-          liquidarCuota={liquidarCuota}
-          setIsCreating={setIsCreating}
-          currentDate={currentDate}
-          suscripciones={suscripciones}
-          fetchSuscripciones={fetchSuscripciones}
-          tarjetas={tarjetas}
-          fetchTarjetas={fetchTarjetas}
-          categoriasConfig={categoriasConfig}
-        />
-      )}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={currentTab}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.19, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {currentTab === 'tarjetas' && (
+            <TarjetasBandeja 
+              cuotasPendientes={cuotasPendientes}
+              fetchCuotas={fetchCuotas}
+              liquidarCuota={liquidarCuota}
+              setIsCreating={setIsCreating}
+              currentDate={currentDate}
+              suscripciones={suscripciones}
+              fetchSuscripciones={fetchSuscripciones}
+              tarjetas={tarjetas}
+              fetchTarjetas={fetchTarjetas}
+              categoriasConfig={categoriasConfig}
+            />
+          )}
 
-      {currentTab === 'dashboard' && (
-        <Dashboard 
-          totalMes={totalMes}
-          totalTarjeta={totalTarjeta}
-          mayorGasto={mayorGasto}
-          chartData={chartData}
-          uniqueCategories={uniqueCategories}
-          uniqueSubCategories={uniqueSubCategories}
-          categoryFilter={categoryFilter}
-          setCategoryFilter={setCategoryFilter}
-          subCategoryFilter={subCategoryFilter}
-          setSubCategoryFilter={setSubCategoryFilter}
-          paymentMethodFilter={paymentMethodFilter}
-          setPaymentMethodFilter={setPaymentMethodFilter}
-          filteredGastos={filteredGastos}
-          foreignCount={foreignCount}
-          setIsCreating={setIsCreating}
-          setEditingGasto={setEditingGasto}
-          handleDelete={handleDelete}
-          handleExportCsv={handleExportCsv}
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          sortBy={sortBy}
-          setSortBy={setSortBy}
-          filteredSubtotal={filteredSubtotal}
-          hasActiveFilters={hasActiveFilters}
-          handleClearFilters={handleClearFilters}
-          monthlyStats={monthlyStats}
-          selectedYear={currentDate.getFullYear()}
-          selectedMonth={currentDate.getMonth() + 1}
-          capitalizedMonth={capitalizedMonth}
-          shortMonth={shortMonth}
-          onPrevMonth={prevMonth}
-          onNextMonth={nextMonth}
-          onSelectMonth={handleSelectMonth}
-          presupuestos={presupuestos}
-          categoryTotalsMap={categoryTotalsMap}
-          categoriasConfig={categoriasConfig}
-          onOpenBudgets={() => setIsBudgetModalOpen(true)}
-          onOpenTarjetas={() => {
-            setCurrentTab('tarjetas');
-            fetchCuotas();
-          }}
-        />
-      )}
+          {currentTab === 'dashboard' && (
+            <Dashboard 
+              totalMes={totalMes}
+              totalTarjeta={totalTarjeta}
+              mayorGasto={mayorGasto}
+              chartData={chartData}
+              uniqueCategories={uniqueCategories}
+              uniqueSubCategories={uniqueSubCategories}
+              categoryFilter={categoryFilter}
+              setCategoryFilter={setCategoryFilter}
+              subCategoryFilter={subCategoryFilter}
+              setSubCategoryFilter={setSubCategoryFilter}
+              paymentMethodFilter={paymentMethodFilter}
+              setPaymentMethodFilter={setPaymentMethodFilter}
+              filteredGastos={filteredGastos}
+              foreignCount={foreignCount}
+              setIsCreating={setIsCreating}
+              setEditingGasto={setEditingGasto}
+              handleDelete={handleDelete}
+              handleExportCsv={handleExportCsv}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              sortBy={sortBy}
+              setSortBy={setSortBy}
+              filteredSubtotal={filteredSubtotal}
+              hasActiveFilters={hasActiveFilters}
+              handleClearFilters={handleClearFilters}
+              monthlyStats={monthlyStats}
+              selectedYear={currentDate.getFullYear()}
+              selectedMonth={currentDate.getMonth() + 1}
+              capitalizedMonth={capitalizedMonth}
+              shortMonth={shortMonth}
+              onPrevMonth={prevMonth}
+              onNextMonth={nextMonth}
+              onSelectMonth={handleSelectMonth}
+              presupuestos={presupuestos}
+              categoryTotalsMap={categoryTotalsMap}
+              categoriasConfig={categoriasConfig}
+              onOpenBudgets={() => setIsBudgetModalOpen(true)}
+              onOpenTarjetas={() => {
+                setCurrentTab('tarjetas');
+                fetchCuotas();
+              }}
+            />
+          )}
 
-      {currentTab === 'conexiones' && (
-        <ConexionesView
-          currentUser={currentUser}
-          setCurrentUser={setCurrentUser}
-          tarjetas={tarjetas}
-          gastos={displayGastos}
-          travelConfig={travelConfig}
-          mpStatus={mpStatus}
-          onRefreshMpStatus={fetchMpStatus}
-          onOpenTravelMode={() => {
-            refreshTravelRates(false);
-            setIsTravelModalOpen(true);
-          }}
-          onOpenTarjetas={() => {
-            setCurrentTab('tarjetas');
-            fetchCuotas();
-          }}
-          onRefreshData={() => refreshAllData(true)}
-          isRefreshing={isRefreshing}
-          setEditingGasto={setEditingGasto}
-        />
-      )}
+          {currentTab === 'conexiones' && (
+            <ConexionesView
+              currentUser={currentUser}
+              setCurrentUser={setCurrentUser}
+              tarjetas={tarjetas}
+              gastos={displayGastos}
+              travelConfig={travelConfig}
+              mpStatus={mpStatus}
+              onRefreshMpStatus={fetchMpStatus}
+              onOpenTravelMode={() => {
+                refreshTravelRates(false);
+                setIsTravelModalOpen(true);
+              }}
+              onOpenTarjetas={() => {
+                setCurrentTab('tarjetas');
+                fetchCuotas();
+              }}
+              onRefreshData={() => refreshAllData(true)}
+              isRefreshing={isRefreshing}
+              setEditingGasto={setEditingGasto}
+            />
+          )}
 
-      {currentTab === 'ajustes' && (
-        <AjustesView
-          currentUser={currentUser}
-          activeTheme={activeTheme}
-          onChangeTheme={handleChangeTheme}
-          travelConfig={travelConfig}
-          onOpenConfigTab={openConfigTab}
-          onOpenBudgets={() => setIsBudgetModalOpen(true)}
-          onOpenTravelMode={() => {
-            refreshTravelRates(false);
-            setIsTravelModalOpen(true);
-          }}
-          onOpenAi={() => setIsAiModalOpen(true)}
-          onOpenScan={() => setIsScanModalOpen(true)}
-          onOpenReminders={() => setIsReminderModalOpen(true)}
-          onExportCsv={handleExportCsv}
-          onRefreshData={() => refreshAllData(true)}
-          isRefreshing={isRefreshing}
-          onLockSession={getIsAuthenticated() ? () => {
-            logoutUser();
-            setIsAuthenticated(false);
-          } : null}
-        />
-      )}
+          {currentTab === 'ajustes' && (
+            <AjustesView
+              currentUser={currentUser}
+              activeTheme={activeTheme}
+              onChangeTheme={handleChangeTheme}
+              onChangeAvatar={handleChangeAvatar}
+              travelConfig={travelConfig}
+              onOpenConfigTab={openConfigTab}
+              onOpenBudgets={() => setIsBudgetModalOpen(true)}
+              onOpenTravelMode={() => {
+                refreshTravelRates(false);
+                setIsTravelModalOpen(true);
+              }}
+              onOpenAi={() => setIsAiModalOpen(true)}
+              onOpenScan={() => setIsScanModalOpen(true)}
+              onOpenReminders={() => setIsReminderModalOpen(true)}
+              onExportCsv={handleExportCsv}
+              onRefreshData={() => refreshAllData(true)}
+              isRefreshing={isRefreshing}
+              onLockSession={getIsAuthenticated() ? () => {
+                logoutUser();
+                setIsAuthenticated(false);
+              } : null}
+            />
+          )}
+        </motion.div>
+      </AnimatePresence>
       </div>
 
       <nav className="mobile-bottom-nav mobile-only" aria-label="Navegación principal móvil">

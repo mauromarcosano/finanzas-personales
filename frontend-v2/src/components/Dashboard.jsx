@@ -171,7 +171,14 @@ const Dashboard = ({
 
         <div className="ios-hero-amount tabular-nums">
           <span className="currency">$</span>
-          <CountUp end={totalMes} duration={0.75} separator="." />
+          <CountUp
+            end={totalMes}
+            duration={0.65}
+            separator="."
+            decimal=","
+            decimals={totalMes % 1 !== 0 ? 2 : 0}
+            preserveValue
+          />
         </div>
 
         <div className="ios-hero-sub tabular-nums">
@@ -414,7 +421,7 @@ const Dashboard = ({
           </div>
         ) : (
           <div className="ios-movement-list">
-            {filteredGastos.map(g => {
+            {filteredGastos.map((g, idx) => {
               const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
               const foreignMeta = isForeign ? getCurrencyMeta(g.moneda_origen) : null;
               const travelSub = isForeign ? formatTravelSubtitle(g) : null;
@@ -428,7 +435,8 @@ const Dashboard = ({
               return (
                 <div
                   id={`expense-row-${g.id}`}
-                  className={`ios-movement-row ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
+                  className={`ios-movement-row ios-movement-row-animated ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
+                  style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
                   key={g.id}
                   onClick={() => setEditingGasto(g)}
                   role="button"
