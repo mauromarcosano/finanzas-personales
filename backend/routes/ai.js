@@ -3,6 +3,15 @@ const router = express.Router();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const pool = require('../db');
 const { appendGastoToSheets } = require('../googleSheets');
+const { DEFAULT_CATEGORIES } = require('../services/users.service');
+const { addMonthsToYmd } = require('../utils/date.utils');
+const {
+  parseResumenWithAI,
+  reconcileItemsWithDb,
+  matchCardFromTarjetas,
+  classifyScanError,
+  normalizeDateStr
+} = require('../services/resumenParser.service');
 
 const USUARIOS_AUTORIZADOS = (process.env.TELEGRAM_ALLOWED_USERS || '')
   .split(',')
@@ -62,125 +71,122 @@ Generá la respuesta en el formato JSON especificado.`;
   }
 });
 
-// Endpoint para procesar PDF / Capturas de Resúmenes de Tarjeta con IA y Conciliación
+// Endpoint para procesar PDF / Capturas de Resúmenes de Tarjeta con IA y Conciliación (±5%)
 router.post('/scan-resumen', async (req, res) => {
   try {
     const geminiApiKey = (process.env.GEMINI_API_KEY || '').replace(/['" ]/g, '');
     if (!geminiApiKey) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY no está configurada en .env' });
-    }
-    const { fileBase64, mimeType } = req.body;
-    if (!fileBase64) {
-      return res.status(400).json({ error: 'No se adjuntó ningún archivo' });
+      const cfgErr = new Error('GEMINI_API_KEY no está configurada en el servidor.');
+      cfgErr.code = 'CONFIG_ERROR';
+      throw cfgErr;
     }
 
-    // Extraer base64 puro
-    let cleanBase64 = fileBase64;
-    if (fileBase64.includes('base64,')) {
-      cleanBase64 = fileBase64.split('base64,')[1];
+    const { fileBase64, mimeType } = req.body || {};
+    if (!fileBase64 || typeof fileBase64 !== 'string') {
+      const badErr = new Error('No se adjuntó ningún archivo válido.');
+      badErr.code = 'UNREADABLE_FILE';
+      throw badErr;
+    }
+
+    let cleanBase64 = fileBase64.trim();
+    if (cleanBase64.includes('base64,')) {
+      cleanBase64 = cleanBase64.split('base64,')[1];
+    }
+    if (!cleanBase64) {
+      const emptyErr = new Error('El contenido del archivo está vacío.');
+      emptyErr.code = 'UNREADABLE_FILE';
+      throw emptyErr;
+    }
+
+    const approxBytes = Buffer.byteLength(cleanBase64, 'base64');
+    if (approxBytes > 15 * 1024 * 1024) {
+      const sizeErr = new Error('El archivo decodificado supera el máximo de 15 MB.');
+      sizeErr.code = 'FILE_TOO_LARGE';
+      throw sizeErr;
     }
 
     const userId = req.userId || 1;
-    // Consultar gastos, cuotas y suscripciones del usuario actual para conciliar
-    const gastosRes = await pool.query('SELECT id, descripcion, monto, categoria, subcategoria, fecha FROM gastos WHERE user_id = $1 ORDER BY fecha DESC LIMIT 300', [userId]);
-    const cuotasRes = await pool.query(`
-      SELECT ct.id as cuota_id, ct.numero_cuota, ct.monto, ct.estado, c.descripcion, c.monto_total, c.cuotas_totales, c.monto_por_cuota
-      FROM cuotas_tarjeta ct
-      JOIN compras_tarjeta c ON ct.compra_id = c.id
-      WHERE c.user_id = $1
-    `, [userId]);
-    const suscripcionesRes = await pool.query('SELECT id, descripcion, monto, categoria, moneda, monto_usd FROM suscripciones WHERE user_id = $1', [userId]);
 
-    const existingContext = {
-      gastos_db: gastosRes.rows.map(g => ({ desc: g.descripcion, monto: parseFloat(g.monto), fecha: g.fecha })),
-      cuotas_db: cuotasRes.rows.map(c => ({ desc: c.descripcion, cuota: `${c.numero_cuota}/${c.cuotas_totales}`, monto_cuota: parseFloat(c.monto), monto_total: parseFloat(c.monto_total), estado: c.estado })),
-      suscripciones_db: suscripcionesRes.rows.map(s => ({ desc: s.descripcion, monto: parseFloat(s.monto), moneda: s.moneda || 'ARS', monto_usd: s.monto_usd ? parseFloat(s.monto_usd) : null }))
-    };
+    const [catRes, tarjetasRes, gastosRes, cuotasRes, suscripcionesRes] = await Promise.all([
+      pool.query('SELECT config FROM categorias_config WHERE user_id = $1 LIMIT 1;', [userId]),
+      pool.query(
+        `SELECT id, nombre, banco, color,
+                TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre,
+                TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento,
+                es_default
+         FROM tarjetas
+         WHERE user_id = $1
+         ORDER BY es_default DESC, id ASC;`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT id, descripcion, monto, COALESCE(moneda, 'ARS') as moneda, monto_usd, categoria, subcategoria, fecha, tarjeta_id
+         FROM gastos
+         WHERE user_id = $1
+         ORDER BY fecha DESC
+         LIMIT 400;`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT ct.id as cuota_id, ct.numero_cuota, ct.monto, ct.estado,
+                TO_CHAR(ct.fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento,
+                COALESCE(ct.moneda, c.moneda, 'ARS') as moneda,
+                COALESCE(ct.monto_usd, c.monto_usd) as monto_usd,
+                c.descripcion, c.monto_total, c.cuotas_totales, c.monto_por_cuota, c.tarjeta_id
+         FROM cuotas_tarjeta ct
+         JOIN compras_tarjeta c ON ct.compra_id = c.id
+         WHERE c.user_id = $1;`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT id, descripcion, monto, categoria, COALESCE(moneda, 'ARS') as moneda, monto_usd, tarjeta_id
+         FROM suscripciones
+         WHERE user_id = $1;`,
+        [userId]
+      )
+    ]);
 
-    const genAI = new GoogleGenerativeAI(geminiApiKey);
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      systemInstruction: `Sos un especialista en contabilidad e IA experto en escanear resúmenes de tarjeta de crédito (Visa, Mastercard, Amex) o comprobantes bancarios en Argentina.
+    const userCategories = Array.isArray(catRes.rows[0]?.config) && catRes.rows[0].config.length > 0
+      ? catRes.rows[0].config
+      : DEFAULT_CATEGORIES;
 
-TU TAREA:
-1. Extraer la lista completa de todos los consumos/gastos presentes en el documento adjunto (PDF o Imagen).
-2. Identificar claramente la MONEDA de cada consumo (ARS o USD en dólares).
-3. Identificar si un consumo es una SUSCRIPCIÓN RECURRENTE (ej. YouTube Premium, Spotify, Netflix, Disney+, Amazon Prime, iCloud, Google One, ChatGPT, Servidores, Internet, etc.).
-4. Comparar cada consumo hallado en el documento con la lista de gastos/cuotas/suscripciones que el usuario YA tiene en la base de datos (contexto provisto).
-
-REGLAS DE COINCIDENCIA Y DEDUPLICACIÓN:
-- En los resúmenes bancarios, los nombres suelen ser raros/genéricos (ej. "MERCADOPAGO*NEUMATICOS" vs "Cubiertas Moto", "GOOGLE YOUTUBE" vs "YouTube Premium", "EST SERV YPF" vs "Carga Nafta").
-- Si el monto coincide (tolerancia ±$150 ARS o ±USD 0.50) o coincide el valor de la cuota/suscripción con los datos existentes, consideralo COINCIDENTE y marcá "ya_registrado": true, colocando el nombre coincidente en "coincidencia_con".
-- Si NO coincide con ningún gasto previamente cargado, poné "ya_registrado": false.
-
-TAXONOMÍA DE CATEGORÍAS (Elegir la mejor para cada ítem):
-- Supermercado_y_Alimentacion (Compra_Fuerte_Mes, Carniceria_Verduleria, Panaderia)
-- Kiosco_y_Despensa (Antojos_y_Snacks, Compras_de_Emergencia)
-- Vivienda_y_Servicios (Luz_Agua_Gas, Internet_y_Suscripciones, Arreglos_Casa)
-- Transporte (Nafta, Repuestos_y_Peajes, Uber_y_Publico)
-- Ocio_y_Relaciones (Salidas_Pareja, Juntadas_Amigos, Regalos, Delivery_y_Comida_Hecha)
-- Desarrollo_y_Trabajo (Herramientas_Trabajo, Gimnasio, Salud_y_Farmacia, Ropa)
-- Otros (Otros)
-
-FORMATO DE RESPUESTA JSON OBLIGATORIO (sin marcas markdown \`\`\`json):
-{
-  "periodo": "ej. Agosto 2026",
-  "banco_tarjeta": "ej. Visa Banco Galicia",
-  "total_resumen_ars": 150000.00,
-  "total_resumen_usd": 15.99,
-  "items": [
-    {
-      "id": "1",
-      "fecha": "YYYY-MM-DD",
-      "descripcion_resumen": "GOOGLE *YOUTUBE PREMIUM",
-      "descripcion": "YouTube Premium",
-      "moneda": "USD",
-      "monto_usd": 3.99,
-      "monto": 5386.50,
-      "cuotas": 1,
-      "cuota_actual": 1,
-      "monto_tipo": "total",
-      "es_suscripcion": true,
-      "destino": "suscripcion",
-      "categoria": "Vivienda_y_Servicios",
-      "subcategoria": "Internet_y_Suscripciones",
-      "metodo_pago": "Tarjeta_Credito",
-      "ya_registrado": false,
-      "coincidencia_con": null
-    }
-  ]
-}`
+    const parsed = await parseResumenWithAI({
+      cleanBase64,
+      mimeType: mimeType || 'application/pdf',
+      userCategories,
+      geminiApiKey
     });
 
-    const filePart = {
-      inlineData: {
-        data: cleanBase64,
-        mimeType: mimeType || 'application/pdf'
-      }
-    };
+    const detectedTarjetaId = matchCardFromTarjetas(parsed, tarjetasRes.rows);
+    const { items: reconciledItems, reconciliation_summary } = reconcileItemsWithDb(
+      parsed.items,
+      {
+        gastos: gastosRes.rows,
+        cuotas: cuotasRes.rows,
+        suscripciones: suscripcionesRes.rows,
+        detectedTarjetaId
+      },
+      parsed
+    );
 
-    const prompt = `Analizá y procesá este documento adjunto (resumen/factura) y comparalo contra mis gastos ya registrados en la base de datos:
-${JSON.stringify(existingContext, null, 2)}
-
-Extraé todos los consumos y devolvé el JSON especificado.`;
-
-    const result = await model.generateContent([prompt, filePart]);
-    let text = result.response.text();
-    text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
-
-    const jsonResult = JSON.parse(text);
-    res.json(jsonResult);
+    res.json({
+      ...parsed,
+      items: reconciledItems,
+      detected_tarjeta_id: detectedTarjetaId,
+      tarjetas_disponibles: tarjetasRes.rows,
+      reconciliation_summary
+    });
   } catch (error) {
     console.error('Error procesando resumen con IA:', error);
-    res.status(500).json({ error: 'Error al escanear el resumen con IA', details: error.message });
+    const classified = classifyScanError(error);
+    res.status(classified.httpStatus).json(classified);
   }
 });
 
 // Helper para parsear fecha del período si el ítem no trae fecha exacta
 function parsePeriodDate(periodoStr, itemFechaStr) {
-  if (itemFechaStr && /^\d{4}-\d{2}-\d{2}/.test(itemFechaStr)) {
-    return itemFechaStr;
-  }
+  const normalizedItemDate = normalizeDateStr(itemFechaStr);
+  if (normalizedItemDate) return normalizedItemDate;
 
   if (periodoStr) {
     const mesesMap = {
@@ -205,130 +211,209 @@ function parsePeriodDate(periodoStr, itemFechaStr) {
   return new Date().toISOString();
 }
 
-// Endpoint para importar en lote los gastos escaneados que no estaban cargados
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+// Endpoint para confirmar e importar en lote los gastos revisados del resumen
 router.post('/import-scanned-gastos', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const userId = req.userId || 1;
-    const { items, periodo, chat_id, tarjeta_id } = req.body;
-    const cid = chat_id || 0;
+    const {
+      items,
+      periodo,
+      chat_id,
+      tarjeta_id,
+      update_card_dates,
+      card_dates,
+      vencimiento_resumen
+    } = req.body || {};
 
     if (!Array.isArray(items) || items.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'No hay ítems seleccionados para importar' });
     }
 
-    let defaultTarjetaId = tarjeta_id ? parseInt(tarjeta_id, 10) : null;
-    if (defaultTarjetaId) {
-      const ownCard = await client.query('SELECT id FROM tarjetas WHERE id = $1 AND user_id = $2;', [defaultTarjetaId, userId]);
-      if (ownCard.rows.length === 0) defaultTarjetaId = null;
+    let cid = chat_id || 0;
+    let googleSheetId = null;
+    try {
+      const uRes = await client.query('SELECT telegram_chat_id, google_sheet_id FROM users WHERE id = $1 LIMIT 1;', [userId]);
+      if (uRes.rows[0]) {
+        if (!cid) cid = uRes.rows[0].telegram_chat_id || 0;
+        googleSheetId = uRes.rows[0].google_sheet_id || null;
+      }
+    } catch (_) {}
+
+    let cardRow = null;
+    if (tarjeta_id) {
+      const ownCard = await client.query(
+        `SELECT id, es_default, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento
+         FROM tarjetas WHERE id = $1 AND user_id = $2 LIMIT 1;`,
+        [parseInt(tarjeta_id, 10), userId]
+      );
+      if (ownCard.rows[0]) cardRow = ownCard.rows[0];
     }
-    if (!defaultTarjetaId) {
-      const defCard = await client.query('SELECT id FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;', [userId]);
-      defaultTarjetaId = defCard.rows[0]?.id || null;
+    if (!cardRow) {
+      const defCard = await client.query(
+        `SELECT id, es_default, TO_CHAR(fecha_cierre, 'YYYY-MM-DD') as fecha_cierre, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') as fecha_vencimiento
+         FROM tarjetas WHERE user_id = $1 ORDER BY es_default DESC, id ASC LIMIT 1;`,
+        [userId]
+      );
+      if (defCard.rows[0]) cardRow = defCard.rows[0];
     }
+
+    const defaultTarjetaId = cardRow?.id || null;
+    let cardUpdated = false;
+    const nextCierre = normalizeDateStr(card_dates?.fecha_cierre);
+    const nextVenc = normalizeDateStr(card_dates?.fecha_vencimiento);
+
+    if (update_card_dates === true && defaultTarjetaId && (nextCierre || nextVenc)) {
+      await client.query(
+        `UPDATE tarjetas
+         SET fecha_cierre = COALESCE($1, fecha_cierre),
+             fecha_vencimiento = COALESCE($2, fecha_vencimiento)
+         WHERE id = $3 AND user_id = $4;`,
+        [nextCierre, nextVenc, defaultTarjetaId, userId]
+      );
+      cardUpdated = true;
+
+      if (cardRow?.es_default && userId === 1) {
+        const legacyUpd = await client.query(
+          `UPDATE tarjeta_config
+           SET fecha_cierre = COALESCE($1, fecha_cierre),
+               fecha_vencimiento = COALESCE($2, fecha_vencimiento);`,
+          [nextCierre, nextVenc]
+        );
+        if (legacyUpd.rowCount === 0) {
+          await client.query(
+            'INSERT INTO tarjeta_config (fecha_cierre, fecha_vencimiento) VALUES ($1, $2);',
+            [nextCierre, nextVenc]
+          );
+        }
+      }
+    }
+
+    const baseVencimiento =
+      normalizeDateStr(vencimiento_resumen) ||
+      nextVenc ||
+      cardRow?.fecha_vencimiento ||
+      null;
 
     let importedCount = 0;
 
     for (const item of items) {
       const fechaTarget = parsePeriodDate(periodo, item.fecha);
-      const moneda = item.moneda || (item.monto_usd > 0 ? 'USD' : 'ARS');
-      const montoUsd = parseFloat(item.monto_usd) || null;
-      const montoIngresado = parseFloat(item.monto) || 0;
-      const destino = item.destino || (item.es_suscripcion ? 'suscripcion' : (item.metodo_pago === 'Debito_Efectivo' ? 'debito' : 'tarjeta'));
+      const currencyRaw = String(item.moneda || '').toUpperCase().trim();
+      const isUsd = currencyRaw === 'USD' || (Number(item.monto_usd) > 0 && currencyRaw !== 'ARS');
+      const moneda = isUsd ? 'USD' : 'ARS';
+      const montoIngresado = round2(Math.abs(parseFloat(item.monto) || parseFloat(item.monto_usd) || 0));
+      const montoUsd = isUsd ? montoIngresado : (parseFloat(item.monto_usd) || null);
+
+      const tipo = item.tipo || (item.es_suscripcion || item.recurrente ? 'recurrente' : (parseInt(item.cuotas, 10) > 1 ? 'cuota' : 'unico'));
+      const destino = item.destino || (tipo === 'recurrente' ? 'suscripcion' : (item.metodo_pago === 'Debito_Efectivo' ? 'debito' : 'tarjeta'));
       const itemTarjetaId = item.tarjeta_id ? parseInt(item.tarjeta_id, 10) : defaultTarjetaId;
+      const cleanDesc = String(item.descripcion || item.descripcion_resumen || 'Consumo tarjeta').trim();
 
       if (destino === 'suscripcion') {
-        // Guardar como suscripción recurrente
-        await client.query(`
-          INSERT INTO suscripciones (user_id, chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        `, [
-          userId,
-          cid,
-          item.descripcion || item.descripcion_resumen,
-          montoIngresado,
-          item.categoria || 'Vivienda_y_Servicios',
-          item.subcategoria || 'Internet_y_Suscripciones',
-          moneda,
-          montoUsd,
-          itemTarjetaId
-        ]);
+        await client.query(
+          `INSERT INTO suscripciones (user_id, chat_id, descripcion, monto, categoria, subcategoria, moneda, monto_usd, tarjeta_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);`,
+          [
+            userId,
+            cid,
+            cleanDesc,
+            montoIngresado,
+            item.categoria || 'Vivienda_y_Servicios',
+            item.subcategoria || 'Internet_y_Suscripciones',
+            moneda,
+            montoUsd,
+            itemTarjetaId
+          ]
+        );
         importedCount++;
       } else if (destino === 'tarjeta' || item.metodo_pago === 'Tarjeta_Credito') {
-        const c = parseInt(item.cuotas) || 1;
-        const cuotaActual = parseInt(item.cuota_actual) || 1;
-        const esTotal = item.monto_tipo === 'total';
-        let monto_total = montoIngresado;
-        let monto_por_cuota = montoIngresado;
+        const c = Math.max(1, parseInt(item.total_cuotas ?? item.cuotas, 10) || 1);
+        const cuotaActual = Math.min(c, Math.max(1, parseInt(item.cuota_actual, 10) || 1));
 
+        // By default, resumen line-item amount IS the installment amount; only divide if monto_tipo === 'total'
+        let montoTotal = montoIngresado;
+        let montoPorCuota = montoIngresado;
         if (c > 1) {
-          if (esTotal) {
-            monto_total = montoIngresado;
-            monto_por_cuota = montoIngresado / c;
+          if (item.monto_tipo === 'total') {
+            montoTotal = montoIngresado;
+            montoPorCuota = round2(montoIngresado / c);
           } else {
-            monto_por_cuota = montoIngresado;
-            monto_total = montoIngresado * c;
+            montoPorCuota = montoIngresado;
+            montoTotal = round2(montoIngresado * c);
           }
         }
 
-        const queryCompra = `
-          INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd, tarjeta_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamp, $11, $12, $13) RETURNING id;
-        `;
-        const resCompra = await client.query(queryCompra, [
-          userId,
-          cid,
-          item.descripcion || item.descripcion_resumen,
-          monto_total,
-          c,
-          monto_por_cuota,
-          item.categoria || 'Otros',
-          item.subcategoria || 'Otros',
-          cuotaActual,
-          fechaTarget,
-          moneda,
-          montoUsd,
-          itemTarjetaId
-        ]);
+        const resCompra = await client.query(
+          `INSERT INTO compras_tarjeta (user_id, chat_id, descripcion, monto_total, cuotas_totales, monto_por_cuota, categoria, subcategoria, cuota_inicial, fecha_compra, moneda, monto_usd, tarjeta_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamp, $11, $12, $13)
+           RETURNING id;`,
+          [
+            userId,
+            cid,
+            cleanDesc,
+            montoTotal,
+            c,
+            montoPorCuota,
+            item.categoria || 'Otros',
+            item.subcategoria || 'Otros',
+            cuotaActual,
+            fechaTarget,
+            moneda,
+            montoUsd,
+            itemTarjetaId
+          ]
+        );
         const compraId = resCompra.rows[0].id;
 
         for (let i = 1; i <= c; i++) {
           const estado = i < cuotaActual ? 'Pagada' : 'Pendiente';
+          const fechaVencCuota = baseVencimiento ? addMonthsToYmd(baseVencimiento, i - cuotaActual) : null;
           await client.query(
-            `INSERT INTO cuotas_tarjeta (compra_id, numero_cuota, monto, estado, moneda, monto_usd) VALUES ($1, $2, $3, $4, $5, $6)`,
-            [compraId, i, monto_por_cuota, estado, moneda, montoUsd]
+            `INSERT INTO cuotas_tarjeta (compra_id, numero_cuota, monto, estado, fecha_vencimiento, moneda, monto_usd)
+             VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+            [compraId, i, montoPorCuota, estado, fechaVencCuota, moneda, montoUsd]
           );
         }
         importedCount++;
       } else {
-        // Débito / Efectivo
-        const gastoRes = await client.query(`
-          INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda, monto_usd)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamp, $9, $10)
-          RETURNING *;
-        `, [
-          userId,
-          cid,
-          montoIngresado,
-          item.descripcion || item.descripcion_resumen,
-          item.categoria || 'Otros',
-          item.subcategoria || 'Otros',
-          item.metodo_pago || 'Debito_Efectivo',
-          fechaTarget,
-          moneda,
-          montoUsd
-        ]);
-        
-        appendGastoToSheets(gastoRes.rows[0]);
+        const gastoRes = await client.query(
+          `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda, monto_usd, tarjeta_id, origen)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamp, $9, $10, $11, 'resumen_ia')
+           RETURNING *;`,
+          [
+            userId,
+            cid,
+            montoIngresado,
+            cleanDesc,
+            item.categoria || 'Otros',
+            item.subcategoria || 'Otros',
+            item.metodo_pago || 'Tarjeta_Credito',
+            fechaTarget,
+            moneda,
+            montoUsd,
+            itemTarjetaId
+          ]
+        );
+
+        appendGastoToSheets(gastoRes.rows[0], googleSheetId);
         importedCount++;
       }
     }
 
     await client.query('COMMIT');
-    res.json({ success: true, message: `¡Se importaron ${importedCount} consumos exitosamente!`, count: importedCount });
+    res.json({
+      success: true,
+      count: importedCount,
+      cardUpdated,
+      message: `¡Se importaron ${importedCount} ${importedCount === 1 ? 'movimiento' : 'movimientos'} exitosamente!`
+    });
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error importando gastos escaneados:', error);
     res.status(500).json({ error: 'Error al importar los gastos', details: error.message });
   } finally {

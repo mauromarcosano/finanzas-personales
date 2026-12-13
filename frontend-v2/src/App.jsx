@@ -915,11 +915,9 @@ function App() {
       <ScanResumenModal 
         isOpen={isScanModalOpen}
         onClose={() => setIsScanModalOpen(false)}
-        onImportSuccess={() => {
-          fetchGastos();
-          fetchCuotas();
-          fetchMonthlyStats();
-        }}
+        tarjetas={tarjetas}
+        categoriasConfig={categoriasConfig}
+        onImportSuccess={() => refreshAllData(false)}
       />
 
       {isConfigModalOpen && (
