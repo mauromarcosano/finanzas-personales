@@ -43,6 +43,15 @@ const THEME_CARDS = [
     card: '#FFFFFF',
     accent: '#DB5A8E',
     border: '#F5D0D6'
+  },
+  {
+    id: 'forest-gold',
+    label: 'Bosque & Oro',
+    sub: 'Private Bank',
+    bg: '#07110E',
+    card: '#0D1B17',
+    accent: '#D6B472',
+    border: 'rgba(214, 180, 114, 0.28)'
   }
 ];
 
@@ -94,7 +103,7 @@ export default function AjustesView({
             <Palette size={15} color="var(--primary)" />
             <h2 className="ios-section-title">Apariencia</h2>
           </div>
-          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>3 estilos iOS</span>
+          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>4 estilos iOS</span>
         </div>
 
         <div className="ios-theme-grid-3">
@@ -120,7 +129,7 @@ export default function AjustesView({
                   </div>
                   {isSelected && (
                     <span className="ios-theme-check" style={{ background: t.accent }}>
-                      <Check size={10} color="#FFFFFF" strokeWidth={3} />
+                      <Check size={10} color={t.id === 'forest-gold' ? '#07110E' : '#FFFFFF'} strokeWidth={3} />
                     </span>
                   )}
                 </div>

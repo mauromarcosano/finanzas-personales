@@ -321,6 +321,148 @@
   color: #DC2626;
 }
 
+/* =========================================================
+   THEME 4: BOSQUE & ORO (Swiss Private Banking / Metal)
+   ========================================================= */
+[data-theme="forest-gold"] {
+  --bg-dark: #07110E;
+  --bg-surface: #0D1B17;
+  --bg-surface-hover: #11221D;
+  --bg-elevated: #132620;
+  --bg-elevated-hover: #1A332B;
+
+  --primary: #D6B472;
+  --accent: #34D399;
+  --connected: #34D399;
+  --warning: #EAB308;
+  --danger: #F87171;
+  --success: #34D399;
+
+  --text-main: #F6F3EC;
+  --text-secondary: #A2B3AC;
+  --text-muted: #6A7F76;
+
+  --border-color: rgba(214, 180, 114, 0.14);
+  --border-subtle: rgba(214, 180, 114, 0.08);
+  --border-hover: rgba(214, 180, 114, 0.34);
+  --card-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="forest-gold"] body {
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+}
+
+[data-theme="forest-gold"] button.primary {
+  background: #D6B472;
+  color: #07110E;
+  border-color: #D6B472;
+  font-weight: 600;
+}
+
+[data-theme="forest-gold"] button.primary:hover:not(:disabled) {
+  background: #E5C78B;
+  border-color: #E5C78B;
+}
+
+[data-theme="forest-gold"] button.secondary,
+[data-theme="forest-gold"] .config-new-cat-btn {
+  color: var(--text-main);
+}
+
+[data-theme="forest-gold"] button.ghost:hover:not(:disabled),
+[data-theme="forest-gold"] button.icon-btn:hover:not(:disabled),
+[data-theme="forest-gold"] .config-cat-item:hover,
+[data-theme="forest-gold"] .expense-row:hover {
+  background: rgba(214, 180, 114, 0.07);
+}
+
+[data-theme="forest-gold"] .config-cat-item.active {
+  background: var(--bg-elevated);
+  border-color: rgba(214, 180, 114, 0.36);
+}
+
+[data-theme="forest-gold"] .modal-overlay {
+  background: rgba(3, 9, 7, 0.78);
+}
+
+[data-theme="forest-gold"] .form-group select option,
+[data-theme="forest-gold"] .filter-select option,
+[data-theme="forest-gold"] .scan-select-16 option,
+[data-theme="forest-gold"] .scan-editor-field select option {
+  background: #0D1B17;
+  color: #F6F3EC;
+}
+
+[data-theme="forest-gold"] .form-group input:focus,
+[data-theme="forest-gold"] .form-group select:focus,
+[data-theme="forest-gold"] .config-sidebar-search input:focus,
+[data-theme="forest-gold"] .filter-select:hover:not(:disabled),
+[data-theme="forest-gold"] .filter-select:focus,
+[data-theme="forest-gold"] .filter-input:focus {
+  border-color: rgba(214, 180, 114, 0.55);
+}
+
+[data-theme="forest-gold"] .card-pill.active {
+  background: rgba(214, 180, 114, 0.14);
+  border-color: rgba(214, 180, 114, 0.45);
+  color: #F6F3EC;
+}
+
+[data-theme="forest-gold"] .card-pill.active .card-pill-amount {
+  color: #E5C78B;
+}
+
+[data-theme="forest-gold"] .cuota-chip.paid {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.28);
+  color: #6EE7B7;
+}
+
+[data-theme="forest-gold"] .cuota-chip.current-month {
+  background: rgba(214, 180, 114, 0.14);
+  border-color: rgba(214, 180, 114, 0.42);
+  color: #E5C78B;
+}
+
+[data-theme="forest-gold"] .expense-row-pill.active {
+  background: rgba(214, 180, 114, 0.16);
+  border-color: rgba(214, 180, 114, 0.4);
+  color: #E5C78B;
+}
+
+[data-theme="forest-gold"] .user-header-pill {
+  background: rgba(214, 180, 114, 0.12);
+  border-color: rgba(214, 180, 114, 0.28);
+  color: #E5C78B;
+}
+
+[data-theme="forest-gold"] .scan-filter-chip.active,
+[data-theme="forest-gold"] .scan-checkbox.checked,
+[data-theme="forest-gold"] .ux-chip.active {
+  background: #D6B472;
+  border-color: #D6B472;
+  color: #07110E;
+}
+
+[data-theme="forest-gold"] .travel-wallet-option.active {
+  background: rgba(214, 180, 114, 0.11);
+}
+
+[data-theme="forest-gold"] .travel-wallet-pill.active {
+  background: rgba(214, 180, 114, 0.14);
+}
+
+[data-theme="forest-gold"] .kpi-delta-badge.down {
+  background: rgba(52, 211, 153, 0.12);
+  color: #6EE7B7;
+}
+
+[data-theme="forest-gold"] .kpi-delta-badge.up {
+  background: rgba(248, 113, 113, 0.12);
+  color: #FCA5A5;
+}
+
 .mobile-only {
   display: none !important;
 }
@@ -1700,6 +1842,11 @@ button.icon-btn.compact {
     background: rgba(255, 255, 255, 0.92);
   }
 
+  [data-theme="forest-gold"] .mobile-bottom-nav {
+    background: rgba(7, 17, 14, 0.90);
+    border-top-color: rgba(214, 180, 114, 0.16);
+  }
+
   .mobile-nav-item {
     display: flex;
     flex-direction: column;
@@ -1725,12 +1872,16 @@ button.icon-btn.compact {
   }
 
   [data-theme="zinc-dark"] .mobile-nav-item.active,
-  :root:not([data-theme="rose-pastel"]):not([data-theme="pure-light"]) .mobile-nav-item.active {
+  :root:not([data-theme="rose-pastel"]):not([data-theme="pure-light"]):not([data-theme="forest-gold"]) .mobile-nav-item.active {
     color: var(--text-main);
   }
 
   [data-theme="pure-light"] .mobile-nav-item.active {
     color: #111827;
+  }
+
+  [data-theme="forest-gold"] .mobile-nav-item.active {
+    color: #D6B472;
   }
 
   .mobile-fab-btn {
@@ -1766,6 +1917,12 @@ button.icon-btn.compact {
     background: #111827;
     color: #FFFFFF;
     box-shadow: 0 6px 18px rgba(17, 24, 39, 0.24);
+  }
+
+  [data-theme="forest-gold"] .mobile-fab-btn {
+    background: #D6B472;
+    color: #07110E;
+    box-shadow: 0 6px 20px rgba(214, 180, 114, 0.30);
   }
 
   /* Native iOS Action Sheet */
@@ -3826,8 +3983,14 @@ button.icon-btn.compact {
 
 .ios-theme-grid-3 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.55rem;
+}
+
+@media (min-width: 641px) {
+  .ios-theme-grid-3 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .ios-theme-card {

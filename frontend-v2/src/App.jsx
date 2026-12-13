@@ -76,7 +76,12 @@ function App() {
         body: JSON.stringify({ theme })
       });
       if (res.ok) {
-        const labels = { 'pure-light': 'Claro Neutro', 'zinc-dark': 'Dark Carbón', 'rose-pastel': 'Rosa Pastel' };
+        const labels = {
+          'pure-light': 'Claro Neutro',
+          'zinc-dark': 'Dark Carbón',
+          'rose-pastel': 'Rosa Pastel',
+          'forest-gold': 'Bosque & Oro'
+        };
         toast.success(`Tema ${labels[theme] || theme} aplicado`);
       } else {
         toast.error('No se pudo guardar el tema en el servidor');
@@ -206,7 +211,9 @@ function App() {
           ? '#FDF2F4'
           : activeTheme === 'pure-light'
             ? '#F8F9FA'
-            : '#09090B'
+            : activeTheme === 'forest-gold'
+              ? '#07110E'
+              : '#09090B'
       );
     }
   }, [activeTheme]);
@@ -360,7 +367,9 @@ function App() {
       ? ['#DB5A8E', '#C084FC', '#F48B94', '#F59E9B', '#A78BFA', '#67B8A8', '#7DA7E8', '#E9A8C9', '#D88FA8', '#B8A0B0']
       : activeTheme === 'pure-light'
         ? ['#4F46E5', '#2563EB', '#0D9488', '#D97706', '#E11D48', '#7C3AED', '#059669', '#0284C7', '#64748B', '#EA580C']
-        : ['#10B981', '#5E6AD2', '#3B82F6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
+        : activeTheme === 'forest-gold'
+          ? ['#D6B472', '#34D399', '#5FA8A0', '#C98A63', '#8BA89B', '#E6CA93', '#4E8275', '#B09A7A', '#6BB8A8', '#758A81']
+          : ['#10B981', '#5E6AD2', '#3B82F6', '#94A3B8', '#D97757', '#A78BFA', '#64748B', '#4ADE80', '#D4A72C', '#71717A'];
     
     const sortedCategories = Object.entries(categoryTotals)
       .sort((a, b) => b[1] - a[1])

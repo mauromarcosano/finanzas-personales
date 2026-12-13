@@ -23,11 +23,12 @@ import {
 import { STORAGE_TOKEN_KEY } from '../../apiInterceptor';
 import BottomSheet from '../BottomSheet';
 
-const THEME_ORDER = ['zinc-dark', 'pure-light', 'rose-pastel'];
+const THEME_ORDER = ['zinc-dark', 'pure-light', 'rose-pastel', 'forest-gold'];
 const THEME_LABELS = {
   'zinc-dark': 'Dark Carbón',
   'pure-light': 'Claro Neutro',
-  'rose-pastel': 'Rosa Pastel'
+  'rose-pastel': 'Rosa Pastel',
+  'forest-gold': 'Bosque & Oro'
 };
 
 export default function ConfigModal({
@@ -908,6 +909,22 @@ export default function ConfigModal({
                     <span className="theme-swatch" style={{ background: '#FFFFFF' }} />
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  className={`theme-choice-card ${currentTheme === 'forest-gold' ? 'active' : ''}`}
+                  onClick={() => handleChangeTheme('forest-gold')}
+                >
+                  <div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Bosque & Oro</div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Verde profundo & oro champagne</div>
+                  </div>
+                  <div className="theme-swatch-row">
+                    <span className="theme-swatch" style={{ background: '#07110E' }} />
+                    <span className="theme-swatch" style={{ background: '#0D1B17' }} />
+                    <span className="theme-swatch" style={{ background: '#D6B472' }} />
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -1178,6 +1195,7 @@ export default function ConfigModal({
                     <option value="rose-pastel">Rosa Pastel</option>
                     <option value="pure-light">Blanco Claro</option>
                     <option value="zinc-dark">Zinc Dark</option>
+                    <option value="forest-gold">Bosque & Oro</option>
                   </select>
                 </div>
               </div>
