@@ -324,7 +324,7 @@ export default function ConexionesView({
               </button>
             </div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-              Pegá este secreto en Google Apps Script (Ualá / Gmail) o Atajos de iPhone (Apple Pay).
+              Pegá este secreto en Google Apps Script (Ualá / ARQ Gmail) o Atajos de iPhone (Apple Pay).
             </div>
             <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
               <input

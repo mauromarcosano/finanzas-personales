@@ -2386,7 +2386,9 @@ setUalaDependencies({
   obtenerChatIdsNotificaciones,
   getBot: () => bot,
   ensureDBReady,
-  onGastoCreated: triggerBudgetCheck
+  onGastoCreated: triggerBudgetCheck,
+  getCachedTravelRatesPayload,
+  resolveTravelRate
 });
 
 setMpDependencies({

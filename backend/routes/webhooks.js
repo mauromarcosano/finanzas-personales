@@ -14,7 +14,9 @@ let deps = {
   obtenerChatIdsNotificaciones: null,
   getBot: null,
   ensureDBReady: null,
-  onGastoCreated: null
+  onGastoCreated: null,
+  getCachedTravelRatesPayload: null,
+  resolveTravelRate: null
 };
 
 /**
@@ -664,6 +666,616 @@ router.post('/uala', async (req, res) => {
   }
 });
 
+// ============================================================
+// ARQ (ex-DolarApp) — Webhook automático + Backfill Inteligente
+// ============================================================
+
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const round4 = (n) => Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
+
+const ARQ_CURRENCY_META = {
+  ARS: { flag: '🇦🇷', symbol: '$' },
+  BRL: { flag: '🇧🇷', symbol: 'R$' },
+  USD: { flag: '🇺🇸', symbol: 'US$' },
+  EUR: { flag: '🇪🇺', symbol: '€' }
+};
+
+const ARQ_STATIC_FALLBACK_RATES = {
+  BRL: 255,
+  USD: 1450,
+  EUR: 1575
+};
+
+const normalizeArqCurrency = (cur) => {
+  const s = String(cur || '').trim().toUpperCase();
+  if (s === 'BRL' || s === 'R$' || s === 'REAL' || s === 'REALES') return 'BRL';
+  if (s === 'USD' || s === 'USDC' || s === 'US$' || s === 'DOLAR' || s === 'DOLARES') return 'USD';
+  if (s === 'EUR' || s === 'EURC' || s === '€' || s === 'EURO' || s === 'EUROS') return 'EUR';
+  return 'ARS';
+};
+
+/**
+ * Filters out non-expense ARQ (ex-DolarApp) emails (deposits, incoming transfers, swaps, declines, OTPs, promos).
+ */
+const shouldIgnoreArqText = (text) => {
+  const normalized = (text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (!normalized.trim()) {
+    return { ignore: true, reason: 'Texto vacío' };
+  }
+
+  const head = normalized.slice(0, 600);
+
+  const incomingRegex = /\b(recibiste|te transfirieron|transferencia recibida|deposito recibido|deposit received|you received|money received|ingreso de dinero|acreditacion|acreditamos|cargaste|agregaste saldo|fondeo|reintegro|devolucion|refund|cashback|rendimiento|rendimientos)\b/;
+  if (incomingRegex.test(head)) {
+    return { ignore: true, reason: 'Ingreso, depósito, acreditación o devolución' };
+  }
+
+  const declinedRegex = /\b(rechazada|rechazado|declined|failed|fallido|sin saldo|fondos insuficientes|cancelada|anulada|reversada|no se pudo procesar|no pudimos procesar)\b/;
+  if (declinedRegex.test(head)) {
+    return { ignore: true, reason: 'Pago rechazado, fallido o cancelado' };
+  }
+
+  const outgoingRegex = /\b(pagaste|pago pix|pago con pix|enviaste|transferiste|transferencia enviada|transferencia realizada|compra aprobada|consumo aprobado|you sent|payment sent|transfer sent|pix enviado|comprobante de pago|comprobante de transferencia)\b/;
+  const isOutgoing = outgoingRegex.test(head);
+
+  const swapRegex = /\b(conversion exitosa|convertiste|cambiaste|compraste usdc|vendiste usdc|compraste dolares|vendiste dolares|swap|exchange completed)\b/;
+  if (swapRegex.test(head) && !isOutgoing) {
+    return { ignore: true, reason: 'Conversión interna de moneda entre saldos' };
+  }
+
+  const securityOrPromoRegex = /\b(codigo de verificacion|verification code|one-time code|otp|iniciaste sesion|new login|nuevo dispositivo|promocion|newsletter|actualizamos nuestros terminos)\b/;
+  if (securityOrPromoRegex.test(head) && !isOutgoing) {
+    return { ignore: true, reason: 'Mensaje de seguridad, OTP o promoción' };
+  }
+
+  return { ignore: false };
+};
+
+const extractAmountWithPattern = (text, regex) => {
+  const m = String(text || '').match(regex);
+  if (!m) return null;
+  const val = normalizeNumberToken(m[1]);
+  return val && val > 0 ? val : null;
+};
+
+/**
+ * Deterministic multi-currency fallback parser for ARQ (ex-DolarApp) emails when Gemini is unavailable.
+ */
+const fallbackArqParse = (rawText, explicitAmount, explicitMerchant) => {
+  const text = String(rawText || '');
+  let moneda_origen = 'ARS';
+  let monto_origen = null;
+  let monto_ars = null;
+
+  const brlAmount =
+    extractAmountWithPattern(text, /R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)/i) ||
+    extractAmountWithPattern(text, /\b(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*BRL\b/i);
+
+  const usdAmount =
+    extractAmountWithPattern(text, /(?:USDc?|US\$)\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)/i) ||
+    extractAmountWithPattern(text, /\b(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*USDc?\b/i);
+
+  const eurAmount =
+    extractAmountWithPattern(text, /(?:€|EURc?)\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)/i) ||
+    extractAmountWithPattern(text, /\b(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*EURc?\b/i);
+
+  const arsAmount =
+    extractAmountWithPattern(text, /(?:ARS|AR\$)\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)/i) ||
+    extractAmountWithPattern(text, /\b(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*ARS\b/i) ||
+    extractAmountWithPattern(text, /(?:^|[^A-Za-z])(?:\$)\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+(?:[.,]\d{1,2})?)/i);
+
+  if (brlAmount) {
+    moneda_origen = 'BRL';
+    monto_origen = brlAmount;
+    if (arsAmount) monto_ars = arsAmount;
+  } else if (usdAmount) {
+    moneda_origen = 'USD';
+    monto_origen = usdAmount;
+    if (arsAmount) monto_ars = arsAmount;
+  } else if (eurAmount) {
+    moneda_origen = 'EUR';
+    monto_origen = eurAmount;
+    if (arsAmount) monto_ars = arsAmount;
+  } else if (arsAmount) {
+    moneda_origen = 'ARS';
+    monto_origen = arsAmount;
+    monto_ars = arsAmount;
+  } else if (explicitAmount !== undefined && explicitAmount !== null && explicitAmount !== '') {
+    const parsedExp = parseArgentineAmount(explicitAmount);
+    if (parsedExp) {
+      moneda_origen = 'ARS';
+      monto_origen = parsedExp;
+      monto_ars = parsedExp;
+    }
+  }
+
+  if (!monto_origen || monto_origen <= 0) return null;
+
+  const es_transferencia = /\b(transferencia|transferiste|enviaste|pix|you sent|transfer sent|destinatario)\b/i.test(text);
+
+  let descripcion = cleanMerchantDescription(explicitMerchant);
+  if (!descripcion && text) {
+    const labeledMatch = text.match(
+      /\b(?:destinatario|comercio|recipient|beneficiario|para|to)\s*:?\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en|at|usando|desde|via|cbu|cvu|alias|pix|cuit|cuil|id\.?\s*op|fecha|date|monto|amount|motivo|referencia|saludos|r\$|usd|\$)|[.,;\n]|$)/i
+    );
+    const prepMatch = labeledMatch || text.match(
+      /\b(?:en|at)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|usando|desde|via|cbu|cvu|alias|pix|cuit|cuil|fecha|date|monto|amount|r\$|usd|\$)|[.,;\n]|$)/i
+    );
+    if (prepMatch) {
+      descripcion = cleanMerchantDescription(prepMatch[1]);
+    }
+  }
+
+  if (!descripcion) {
+    if (moneda_origen === 'BRL' && /pix/i.test(text)) descripcion = 'Pago PIX ARQ';
+    else if (es_transferencia) descripcion = 'Transferencia ARQ';
+    else descripcion = 'Consumo ARQ';
+  } else if (es_transferencia && !/^(transferencia|pago\s+pix)/i.test(descripcion)) {
+    descripcion = moneda_origen === 'BRL' && /pix/i.test(text)
+      ? `PIX a ${descripcion}`
+      : `Transferencia a ${descripcion}`;
+  }
+
+  const { categoria, subcategoria } = classifyExpenseCategory(`${descripcion} ${text}`);
+
+  return {
+    es_gasto: true,
+    es_transferencia,
+    moneda_origen,
+    monto_origen,
+    monto_ars,
+    descripcion,
+    categoria,
+    subcategoria,
+    fecha: null
+  };
+};
+
+/**
+ * Resolves final ARS amount and travel metadata for an ARQ payment using explicit email rate or live ARQ quotes.
+ */
+const resolveArqAmounts = async ({ monedaOrigen = 'ARS', montoOrigen, montoArs }) => {
+  const cur = normalizeArqCurrency(monedaOrigen);
+  const origNum = Number(montoOrigen) || 0;
+  const arsNum = Number(montoArs) || 0;
+
+  if (cur === 'ARS') {
+    const finalArs = round2(arsNum > 0 ? arsNum : origNum);
+    return {
+      montoArs: finalArs,
+      monedaOrigen: 'ARS',
+      montoOrigen: null,
+      cotizacionAplicada: null,
+      billeteraViaje: null
+    };
+  }
+
+  if (origNum <= 0 && arsNum > 0) {
+    return {
+      montoArs: round2(arsNum),
+      monedaOrigen: 'ARS',
+      montoOrigen: null,
+      cotizacionAplicada: null,
+      billeteraViaje: null
+    };
+  }
+
+  if (arsNum > 0 && origNum > 0) {
+    return {
+      montoArs: round2(arsNum),
+      monedaOrigen: cur,
+      montoOrigen: round2(origNum),
+      cotizacionAplicada: round4(arsNum / origNum),
+      billeteraViaje: 'ARQ'
+    };
+  }
+
+  let rate = ARQ_STATIC_FALLBACK_RATES[cur] || 1;
+  if (deps.getCachedTravelRatesPayload && deps.resolveTravelRate) {
+    try {
+      const payload = await deps.getCachedTravelRatesPayload(false);
+      const resolved = Number(deps.resolveTravelRate(payload, cur, 'ARQ'));
+      if (Number.isFinite(resolved) && resolved > 0) {
+        rate = resolved;
+      }
+    } catch (err) {
+      console.warn('[ARQ Webhook] Error obteniendo cotización en vivo, usando fallback:', err.message);
+    }
+  }
+
+  return {
+    montoArs: round2(origNum * rate),
+    monedaOrigen: cur,
+    montoOrigen: round2(origNum),
+    cotizacionAplicada: round4(rate),
+    billeteraViaje: 'ARQ'
+  };
+};
+
+const parseArqWithGemini = async (rawText, userId = 1) => {
+  if (!deps.getGeminiModel) return null;
+  const candidates = deps.modelCandidates || ['gemini-2.5-flash', 'gemini-flash-latest'];
+
+  const prompt = `Analizá este correo automático de ARQ (antes DolarApp, Argentina) en español o inglés y respondé ÚNICAMENTE con un JSON válido (sin markdown ni \`\`\`):
+Texto recibido: "${rawText.slice(0, 1800)}"
+
+REGLAS:
+1. "es_gasto": true para TODA transferencia saliente en ARS, pago con PIX en BRL, transferencia o compra saliente en USD/USDc/EUR; false si es dinero recibido, depósito, fondeo, conversión interna entre monedas propias (swap ARS<->USDc), reintegro/devolución, pago rechazado/cancelado, OTP/seguridad o promoción.
+2. "moneda_origen": "ARS", "BRL", "USD" o "EUR" (normalizá USDC/USDc/US$ -> "USD", R$/BRL -> "BRL", €/EUR -> "EUR", $/ARS -> "ARS").
+3. "monto_origen": número float positivo en moneda_origen (ej: 50.0 para "R$ 50,00" o 12.5 para "12.50 USDc").
+4. "monto_ars": número float positivo en ARS SOLO si el correo informa explícitamente cuánto en pesos ARS se debitó; en caso contrario null (no inventes ni conviertas).
+5. "descripcion": nombre limpio del destinatario, comercio o concepto (2 a 5 palabras, primera letra en mayúscula).
+6. "categoria" y "subcategoria": elegidas estrictamente de tus categorías disponibles.
+7. "es_transferencia": true si es transferencia o PIX enviado a una persona/cuenta, false si es compra con tarjeta en comercio.
+8. "fecha": "YYYY-MM-DD" si el correo muestra una fecha explícita de la operación (atención: en Argentina DD-MM-YYYY o DD/MM/YYYY es día-mes-año), o null.
+
+Formato exacto:
+{"es_gasto":true,"es_transferencia":true,"moneda_origen":"BRL","monto_origen":50.0,"monto_ars":null,"descripcion":"PIX a Restaurante Playa","categoria":"Ocio_y_Relaciones","subcategoria":"Salidas_Varias","fecha":null}`;
+
+  for (const modelName of candidates) {
+    try {
+      const model = await deps.getGeminiModel(modelName, userId);
+      const result = await model.generateContent(prompt);
+      let jsonText = result.response.text();
+      jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(jsonText);
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.gastos) && parsed.gastos.length > 0) {
+          return { es_gasto: true, ...parsed.gastos[0] };
+        }
+        return parsed;
+      }
+    } catch (err) {
+      console.warn(`[ARQ Webhook] Modelo ${modelName} falló:`, err.message);
+    }
+  }
+  return null;
+};
+
+/**
+ * Checks whether an unlinked matching expense already exists in `gastos` within ±48h of the ARQ email date.
+ */
+const findExistingDuplicateGasto = async (
+  pool,
+  userId,
+  { montoArs, monedaOrigen = 'ARS', montoOrigen = null, fechaIso = null, isBackfill = false }
+) => {
+  if (!pool || typeof pool.query !== 'function') return null;
+  const refDate = fechaIso || new Date().toISOString();
+  const cur = normalizeArqCurrency(monedaOrigen);
+  const origNum = Number(montoOrigen) || 0;
+  const arsNum = Number(montoArs) || 0;
+  if (origNum <= 0 && arsNum <= 0) return null;
+
+  const candRes = await pool.query(
+    `SELECT g.id, g.descripcion, g.monto, g.fecha, g.moneda_origen, g.monto_origen, g.billetera_viaje, g.origen
+     FROM gastos g
+     WHERE g.user_id = $1
+       AND g.fecha BETWEEN (($2::timestamptz AT TIME ZONE 'UTC') - INTERVAL '48 hours')
+                       AND (($2::timestamptz AT TIME ZONE 'UTC') + INTERVAL '48 hours')
+       AND NOT EXISTS (
+         SELECT 1 FROM webhook_events we
+         WHERE we.gasto_id = g.id
+           AND we.user_id = $1
+           AND we.source LIKE 'arq%'
+       )
+     ORDER BY ABS(EXTRACT(EPOCH FROM (g.fecha - ($2::timestamptz AT TIME ZONE 'UTC')))) ASC
+     LIMIT 50;`,
+    [userId, refDate]
+  );
+
+  const arsTolerance = isBackfill || cur !== 'ARS' ? 0.05 : 0.03;
+
+  let bestMatch = null;
+  let bestScore = Infinity;
+
+  for (const g of candRes.rows || []) {
+    const gCur = normalizeArqCurrency(g.moneda_origen || 'ARS');
+    const gOrig = Number(g.monto_origen) || 0;
+    const gArs = Number(g.monto) || 0;
+
+    let matched = false;
+    let relDiff = Infinity;
+
+    if (cur !== 'ARS' && origNum > 0 && gCur === cur && gOrig > 0) {
+      const absDiff = Math.abs(gOrig - origNum);
+      relDiff = absDiff / Math.max(gOrig, origNum);
+      if (absDiff <= 0.15 || relDiff <= 0.025) {
+        matched = true;
+      }
+    }
+
+    if (!matched && arsNum > 0 && gArs > 0) {
+      const arsRelDiff = Math.abs(gArs - arsNum) / Math.max(gArs, arsNum);
+      if (arsRelDiff <= arsTolerance) {
+        matched = true;
+        relDiff = Math.min(relDiff, arsRelDiff);
+      }
+    }
+
+    if (matched) {
+      const dateDiffMs = Math.abs(new Date(g.fecha).getTime() - new Date(refDate).getTime());
+      const score = relDiff + (Number.isFinite(dateDiffMs) ? dateDiffMs / (1000 * 60 * 60 * 48) * 0.01 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestMatch = g;
+      }
+    }
+  }
+
+  return bestMatch;
+};
+
+router.post('/arq', async (req, res) => {
+  const providedSecret = extractWebhookSecret(req);
+  if (!providedSecret) {
+    return res.status(401).json({ error: 'Webhook secret inválido o faltante' });
+  }
+
+  try {
+    if (deps.ensureDBReady) {
+      await deps.ensureDBReady();
+    }
+    if (!deps.pool) {
+      return res.status(503).json({ error: 'Base de datos no disponible' });
+    }
+
+    const webhookUser = await getUserByWebhookSecret(deps.pool, providedSecret);
+    if (!webhookUser) {
+      return res.status(401).json({ error: 'Webhook secret inválido o faltante' });
+    }
+    const targetUserId = webhookUser.id || 1;
+
+    const normalizedInput = normalizePayload(req.body);
+    const hasExplicitSource = req.body && typeof req.body === 'object' && typeof req.body.source === 'string' && req.body.source.trim();
+    const source = hasExplicitSource ? normalizedInput.source : 'arq_gmail';
+    const { rawText, amount, merchant, eventId, fecha } = normalizedInput;
+    const checkExisting = req.body && typeof req.body === 'object' ? req.body.check_existing !== false : true;
+    const isBackfill = Boolean(req.body && typeof req.body === 'object' && req.body.backfill);
+
+    if (!rawText) {
+      return res.status(400).json({ error: 'Payload vacío' });
+    }
+
+    const filterCheck = shouldIgnoreArqText(rawText);
+    if (filterCheck.ignore) {
+      return res.status(200).json({ ignored: true, reason: filterCheck.reason });
+    }
+
+    let parsed = await parseArqWithGemini(rawText, targetUserId);
+    if (parsed && parsed.es_gasto === false) {
+      return res.status(200).json({ ignored: true, reason: 'Clasificado como no-gasto por IA' });
+    }
+
+    if (!parsed) {
+      parsed = fallbackArqParse(rawText, amount, merchant);
+    } else if (merchant && (!parsed.descripcion || /^(consumo|transferencia)\s+arq$/i.test(parsed.descripcion))) {
+      parsed.descripcion = cleanMerchantDescription(merchant) || parsed.descripcion;
+    }
+
+    if (!parsed) {
+      return res.status(200).json({ ignored: true, reason: 'No se detectó un monto de gasto válido' });
+    }
+
+    const rawOrigAmount = parseArgentineAmount(parsed.monto_origen ?? parsed.monto ?? amount);
+    const rawArsAmount = parsed.monto_ars !== undefined && parsed.monto_ars !== null
+      ? parseArgentineAmount(parsed.monto_ars)
+      : null;
+    if ((!rawOrigAmount || rawOrigAmount <= 0) && (!rawArsAmount || rawArsAmount <= 0)) {
+      return res.status(200).json({ ignored: true, reason: 'No se detectó un monto de gasto válido' });
+    }
+
+    const resolvedAmounts = await resolveArqAmounts({
+      monedaOrigen: parsed.moneda_origen || 'ARS',
+      montoOrigen: rawOrigAmount,
+      montoArs: rawArsAmount
+    });
+
+    if (!resolvedAmounts.montoArs || resolvedAmounts.montoArs <= 0) {
+      return res.status(200).json({ ignored: true, reason: 'No se pudo determinar un monto válido en ARS' });
+    }
+
+    const originalDescripcion = (parsed.descripcion || cleanMerchantDescription(merchant) || 'Consumo ARQ').trim();
+    let descripcion = originalDescripcion;
+    let categoria = parsed.categoria || 'Otros';
+    let subcategoria = parsed.subcategoria || 'Otros';
+
+    const matchedRule = await findMatchingRule(deps.pool, rawText, originalDescripcion, targetUserId);
+    if (matchedRule) {
+      categoria = matchedRule.categoria;
+      subcategoria = matchedRule.subcategoria || 'Otros';
+      if (matchedRule.descripcion_override) {
+        descripcion = matchedRule.descripcion_override;
+      }
+    }
+
+    const fechaVal =
+      parseUalaDateToUtcIso(rawText, fecha) ||
+      normalizeDateInput(parsed.fecha) ||
+      normalizeDateInput(fecha);
+
+    const eventHash = buildEventHash({
+      source: 'arq',
+      eventId,
+      monto: resolvedAmounts.montoArs,
+      descripcion: originalDescripcion
+    });
+
+    // Capa 1 de deduplicación: por ID de mensaje / hash de evento
+    const dedupRes = await deps.pool.query(
+      `INSERT INTO webhook_events (user_id, event_hash, source, raw_text)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, event_hash) DO NOTHING
+       RETURNING id;`,
+      [targetUserId, eventHash, source, rawText.slice(0, 2000)]
+    );
+
+    if (dedupRes.rows.length === 0) {
+      return res.status(200).json({ duplicate: true, message: 'Gasto ARQ ya procesado anteriormente' });
+    }
+
+    const webhookEventId = dedupRes.rows[0].id;
+
+    try {
+      // Capa 2 de deduplicación inteligente: compara contra gastos ya anotados en DB (±48h, misma moneda o ±5% ARS)
+      if (checkExisting) {
+        const matchedExisting = await findExistingDuplicateGasto(deps.pool, targetUserId, {
+          montoArs: resolvedAmounts.montoArs,
+          monedaOrigen: resolvedAmounts.monedaOrigen,
+          montoOrigen: resolvedAmounts.montoOrigen,
+          fechaIso: fechaVal,
+          isBackfill
+        });
+
+        if (matchedExisting) {
+          await deps.pool.query(
+            'UPDATE webhook_events SET gasto_id = $1 WHERE id = $2;',
+            [matchedExisting.id, webhookEventId]
+          );
+          return res.status(200).json({
+            duplicate: true,
+            matched_existing: true,
+            matched_gasto: {
+              id: matchedExisting.id,
+              descripcion: matchedExisting.descripcion,
+              monto: Number(matchedExisting.monto),
+              fecha: matchedExisting.fecha,
+              moneda_origen: matchedExisting.moneda_origen,
+              monto_origen: matchedExisting.monto_origen !== null ? Number(matchedExisting.monto_origen) : null
+            },
+            message: 'Gasto ya anotado previamente en tu app'
+          });
+        }
+      }
+
+      let chatIds = [];
+      if (webhookUser.telegram_chat_id) {
+        chatIds = [Number(webhookUser.telegram_chat_id)];
+      } else if (targetUserId === 1 && deps.obtenerChatIdsNotificaciones) {
+        chatIds = await deps.obtenerChatIdsNotificaciones();
+      }
+      const chatId = chatIds[0] || 0;
+      const bot = deps.getBot ? deps.getBot() : null;
+
+      const gastoRes = await deps.pool.query(
+        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje, origen)
+         VALUES ($1, $2, $3, $4, $5, $6, 'Debito_Efectivo', COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $8, $9, $10, $11, 'arq')
+         RETURNING *;`,
+        [
+          targetUserId,
+          chatId,
+          resolvedAmounts.montoArs,
+          descripcion,
+          categoria,
+          subcategoria,
+          fechaVal,
+          resolvedAmounts.monedaOrigen,
+          resolvedAmounts.montoOrigen,
+          resolvedAmounts.cotizacionAplicada,
+          resolvedAmounts.billeteraViaje
+        ]
+      );
+      const nuevoGasto = gastoRes.rows[0];
+
+      await deps.pool.query('UPDATE webhook_events SET gasto_id = $1 WHERE id = $2;', [nuevoGasto.id, webhookEventId]);
+
+      if (deps.appendGastoToSheets) {
+        deps.appendGastoToSheets(nuevoGasto, webhookUser.google_sheet_id || null);
+      }
+      if (deps.onGastoCreated) {
+        deps.onGastoCreated(targetUserId, nuevoGasto.categoria);
+      }
+
+      if (bot && chatIds.length > 0) {
+        const emojiCat = defaultEmoji(categoria);
+        const catLimpia = categoria.replace(/_/g, ' ');
+        const subLimpia = subcategoria.replace(/_/g, ' ');
+        const esTransferencia = Boolean(parsed.es_transferencia) || /\b(transferiste|transferencia|pix|enviaste|you sent)\b/i.test(rawText);
+        const titulo = esTransferencia
+          ? '🟢 <b>Transferencia automática de ARQ</b>'
+          : '🟢 <b>Gasto automático de ARQ</b>';
+
+        let fechaTexto = '';
+        if (fechaVal) {
+          const dt = new Date(fechaVal);
+          if (!isNaN(dt.getTime())) {
+            const fStr = dt.toLocaleDateString('es-AR', {
+              timeZone: 'America/Argentina/Buenos_Aires',
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric'
+            });
+            const hStr = dt.toLocaleTimeString('es-AR', {
+              timeZone: 'America/Argentina/Buenos_Aires',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false
+            });
+            fechaTexto = `\n📅 <b>Fecha:</b> ${fStr} ${hStr} hs`;
+          }
+        }
+
+        let origenTexto = '';
+        if (resolvedAmounts.monedaOrigen !== 'ARS' && resolvedAmounts.montoOrigen) {
+          const curMeta = ARQ_CURRENCY_META[resolvedAmounts.monedaOrigen] || { flag: '🌍', symbol: resolvedAmounts.monedaOrigen };
+          const origFmt = resolvedAmounts.montoOrigen.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const rateFmt = resolvedAmounts.cotizacionAplicada
+            ? ` · Cotiz. $${resolvedAmounts.cotizacionAplicada.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : '';
+          origenTexto = `\n${curMeta.flag} <b>Original:</b> ${curMeta.symbol} ${origFmt} · ARQ${rateFmt}`;
+        }
+
+        const hint = matchedRule
+          ? `\n\n🧠 <i>Categorizado automáticamente por regla ("${escapeHtml(matchedRule.patron)}")</i>`
+          : (esTransferencia || categoria === 'Otros')
+            ? '\n\n💡 <i>Tocá "✏️ Editar / Categorizar" (o respondé este mensaje) para anotar de qué fue este gasto.</i>'
+            : '';
+
+        const msg = `${titulo}\n💰 <b>Monto:</b> $${resolvedAmounts.montoArs.toLocaleString('es-AR', { maximumFractionDigits: 2 })}${origenTexto}\n📝 <b>Detalle:</b> ${escapeHtml(descripcion)}\n📂 <b>Categoría:</b> ${emojiCat} ${catLimpia} → ${subLimpia}\n💳 <b>Medio:</b> ARQ (Débito / Transferencia)${fechaTexto}${hint}`;
+
+        let savedMsgId = false;
+        for (const cid of chatIds) {
+          const sentMsg = await bot.sendMessage(cid, msg, {
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [[
+                { text: '✏️ Editar / Categorizar', callback_data: `edit_gasto_${nuevoGasto.id}` },
+                { text: '🗑️ Deshacer', callback_data: `undo_gasto_${nuevoGasto.id}` }
+              ]]
+            }
+          }).catch(err => {
+            console.warn('Error notificando ARQ a Telegram:', err.message);
+            return null;
+          });
+          if (!savedMsgId && sentMsg && sentMsg.message_id) {
+            savedMsgId = true;
+            await deps.pool
+              .query('UPDATE webhook_events SET telegram_message_id = $1 WHERE id = $2;', [sentMsg.message_id, webhookEventId])
+              .catch(() => {});
+          }
+        }
+      }
+
+      return res.status(201).json({
+        success: true,
+        user_id: targetUserId,
+        gasto: nuevoGasto,
+        matched_rule: matchedRule ? matchedRule.patron : null
+      });
+    } catch (persistError) {
+      await deps.pool.query('DELETE FROM webhook_events WHERE id = $1;', [webhookEventId]).catch(() => {});
+      throw persistError;
+    }
+  } catch (error) {
+    console.error('❌ Error en webhook de ARQ:', error);
+    return res.status(500).json({ error: 'Error procesando evento de ARQ', details: error.message });
+  }
+});
+
 module.exports = {
   router,
   setUalaDependencies,
@@ -672,5 +1284,9 @@ module.exports = {
   fallbackUalaParse,
   buildEventHash,
   classifyExpenseCategory,
-  parseUalaDateToUtcIso
+  parseUalaDateToUtcIso,
+  shouldIgnoreArqText,
+  fallbackArqParse,
+  findExistingDuplicateGasto,
+  resolveArqAmounts
 };
