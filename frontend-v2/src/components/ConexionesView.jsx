@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Send,
   CreditCard,
@@ -12,7 +12,8 @@ import {
   KeyRound,
   AlertCircle,
   AlertTriangle,
-  ExternalLink
+  ExternalLink,
+  MessageCircle
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE, MP_CONFIG } from '../config';
@@ -44,9 +45,28 @@ export default function ConexionesView({
   const [showTokenPanel, setShowTokenPanel] = useState(false);
   const [mpAccessToken, setMpAccessToken] = useState('');
   const [connectingToken, setConnectingToken] = useState(false);
+  const [waPhoneInput, setWaPhoneInput] = useState(currentUser?.whatsapp_phone || '');
+  const [waSaving, setWaSaving] = useState(false);
+  const [waStatus, setWaStatus] = useState(null);
+
+  useEffect(() => {
+    setWaPhoneInput(currentUser?.whatsapp_phone || '');
+  }, [currentUser?.whatsapp_phone]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/api/auth/whatsapp-status`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (active && d) setWaStatus(d);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const connectedCount =
     (currentUser?.telegram_linked ? 1 : 0) +
+    (currentUser?.whatsapp_phone ? 1 : 0) +
     (currentUser?.webhook_token ? 1 : 0) +
     (mpStatus?.connected ? 1 : 0) +
     (tarjetas.length > 0 ? 1 : 0) +
@@ -206,6 +226,53 @@ export default function ConexionesView({
       toast.error('Error regenerando token');
     } finally {
       setRegeneratingWebhook(false);
+    }
+  };
+
+  const handleSaveWhatsApp = async (e) => {
+    e.preventDefault();
+    const cleaned = waPhoneInput.trim();
+    setWaSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/whatsapp`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_phone: cleaned || null })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'No se pudo guardar tu WhatsApp');
+        return;
+      }
+      if (setCurrentUser) {
+        setCurrentUser(prev => prev ? { ...prev, whatsapp_phone: data.whatsapp_phone } : prev);
+      }
+      toast.success(data.whatsapp_phone ? 'WhatsApp vinculado' : 'WhatsApp desvinculado');
+    } catch (_) {
+      toast.error('Error de conexión con el servidor');
+    } finally {
+      setWaSaving(false);
+    }
+  };
+
+  const handleUnlinkWhatsApp = async () => {
+    if (!window.confirm('¿Desvincular tu número de WhatsApp?')) return;
+    setWaSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/whatsapp`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_phone: null })
+      });
+      if (res.ok) {
+        setWaPhoneInput('');
+        if (setCurrentUser) setCurrentUser(prev => prev ? { ...prev, whatsapp_phone: null } : prev);
+        toast.success('WhatsApp desvinculado');
+      }
+    } catch (_) {
+      toast.error('Error desvinculando WhatsApp');
+    } finally {
+      setWaSaving(false);
     }
   };
 
@@ -584,6 +651,94 @@ export default function ConexionesView({
             >
               <Copy size={12} /> Copiar
             </button>
+          </div>
+        )}
+      </section>
+
+      {/* 3b. WhatsApp Bot Card (Ideal para usuarios sin Telegram) */}
+      <section className={`conn-mp-card ${currentUser?.whatsapp_phone ? 'linked' : ''}`}>
+        <div className="conn-mp-top">
+          <div
+            className="conn-mp-badge"
+            style={{ background: 'rgba(37, 211, 102, 0.14)', borderColor: 'rgba(37, 211, 102, 0.34)', color: '#25D366' }}
+          >
+            <MessageCircle size={22} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span className="conn-mp-title">WhatsApp Bot</span>
+              {currentUser?.whatsapp_phone && (
+                <span className="conn-connected-pill">Conectado</span>
+              )}
+            </div>
+            <div className="conn-mp-meta">
+              {currentUser?.whatsapp_phone
+                ? `Número vinculado: +${currentUser.whatsapp_phone} · Tocá "Categorizar" en el mensaje para editar`
+                : 'Recibí tus gastos de ARQ y Ualá por WhatsApp y categorizalos respondiendo'}
+            </div>
+          </div>
+          {currentUser?.whatsapp_phone && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleUnlinkWhatsApp}
+              disabled={waSaving}
+              title="Desvincular WhatsApp"
+            >
+              <Unlink size={15} color="var(--danger)" />
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleSaveWhatsApp} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
+          <input
+            type="tel"
+            value={waPhoneInput}
+            onChange={(e) => setWaPhoneInput(e.target.value)}
+            placeholder="Ej: 5493415551234"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: '42px',
+              padding: '0 0.75rem',
+              borderRadius: '10px',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border-color)',
+              color: 'var(--text-main)',
+              fontSize: '16px'
+            }}
+          />
+          <button
+            type="submit"
+            className="primary"
+            style={{ height: '42px', borderRadius: '10px', padding: '0 0.9rem', flexShrink: 0 }}
+            disabled={waSaving}
+          >
+            {waSaving ? 'Guardando...' : 'Guardar'}
+          </button>
+        </form>
+
+        {waStatus && !waStatus.configured && (
+          <div className="conn-mp-notice">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600, marginBottom: '0.2rem' }}>
+              <AlertTriangle size={14} /> Falta activar Meta WhatsApp Cloud API en Render
+            </div>
+            <div style={{ fontSize: '0.72rem', lineHeight: 1.4, color: 'var(--text-secondary)' }}>
+              Cargá en Render: <code>{(waStatus.missing || []).join(', ')}</code> y usá como Webhook URL:
+              <div style={{ marginTop: '0.3rem', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <code className="conn-code-cmd" style={{ fontSize: '0.67rem', wordBreak: 'break-all' }}>
+                  {waStatus.webhookUrl}
+                </code>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ height: '26px', padding: '0 0.5rem', fontSize: '0.7rem' }}
+                  onClick={() => copyText(waStatus.webhookUrl, 'Webhook URL copiada')}
+                >
+                  <Copy size={11} /> Copiar
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </section>

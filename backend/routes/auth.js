@@ -10,6 +10,10 @@ const {
   generateWebhookToken,
   seedNewUserDefaults
 } = require('../services/users.service');
+const {
+  isWhatsAppConfigured,
+  normalizeWhatsappPhone
+} = require('../services/whatsappCloud.service');
 
 const JWT_SECRET = process.env.JWT_SECRET || (
   (process.env.TELEGRAM_BOT_TOKEN || process.env.DATABASE_URL)
@@ -64,6 +68,7 @@ const serializeUser = (user) => ({
   role: user.role,
   theme: user.theme || 'zinc-dark',
   avatar: user.avatar || null,
+  whatsapp_phone: user.whatsapp_phone || null,
   travel_config: user.travel_config || null,
   telegram_linked: Boolean(user.telegram_chat_id),
   webhook_token: user.webhook_token || null,
@@ -183,7 +188,7 @@ router.post('/login', async (req, res) => {
 router.get('/me', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, username, display_name, role, theme, avatar, travel_config, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
+      'SELECT id, username, display_name, role, theme, avatar, whatsapp_phone, travel_config, telegram_chat_id, webhook_token, created_at FROM users WHERE id = $1;',
       [req.userId]
     );
     if (result.rows.length === 0) {
@@ -234,6 +239,48 @@ router.put('/avatar', async (req, res) => {
     res.json({ success: true, avatar: result.rows[0].avatar });
   } catch (error) {
     console.error('Error actualizando avatar:', error);
+    res.status(500).json({ error: 'Error interno del servidor' });
+  }
+});
+
+// Estado de configuración de Meta WhatsApp Cloud API (sin exponer secretos)
+router.get('/whatsapp-status', (req, res) => {
+  const cfg = isWhatsAppConfigured();
+  const backendUrl = (process.env.BACKEND_URL || 'https://finanzas-personales-ynr1.onrender.com').replace(/\/+$/, '');
+  res.json({
+    configured: cfg.configured,
+    webhookReady: cfg.webhookReady,
+    missing: cfg.missing,
+    webhookUrl: `${backendUrl}/api/webhooks/whatsapp`
+  });
+});
+
+// Vincular o desvincular el número de WhatsApp del usuario actual
+router.put('/whatsapp', async (req, res) => {
+  const rawPhone = req.body?.whatsapp_phone;
+  const isClearing = rawPhone === null || rawPhone === undefined || String(rawPhone).trim() === '';
+  let cleanPhone = null;
+
+  if (!isClearing) {
+    cleanPhone = normalizeWhatsappPhone(rawPhone);
+    if (!cleanPhone) {
+      return res.status(400).json({
+        error: 'Número de WhatsApp inválido. Ingresá código de país + área + número (ej: 5493415551234).'
+      });
+    }
+  }
+
+  try {
+    const result = await pool.query(
+      'UPDATE users SET whatsapp_phone = $1 WHERE id = $2 RETURNING whatsapp_phone;',
+      [cleanPhone, req.userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+    res.json({ success: true, whatsapp_phone: result.rows[0].whatsapp_phone || null });
+  } catch (error) {
+    console.error('Error actualizando WhatsApp:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
   }
 });
@@ -362,7 +409,7 @@ const requireAdmin = (req, res, next) => {
 router.get('/users', requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, username, display_name, role, theme, avatar, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at
+      `SELECT id, username, display_name, role, theme, avatar, whatsapp_phone, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at
        FROM users
        ORDER BY id ASC;`
     );
@@ -424,7 +471,7 @@ router.post('/users', requireAdmin, async (req, res) => {
 
 router.put('/users/:id', requireAdmin, async (req, res) => {
   const targetId = parseInt(req.params.id, 10);
-  const { display_name, theme, role, pin } = req.body || {};
+  const { display_name, theme, role, pin, whatsapp_phone } = req.body || {};
 
   try {
     const existingRes = await pool.query('SELECT * FROM users WHERE id = $1;', [targetId]);
@@ -436,6 +483,9 @@ router.put('/users/:id', requireAdmin, async (req, res) => {
     const nextDisplay = typeof display_name === 'string' && display_name.trim() ? display_name.trim() : existing.display_name;
     const nextTheme = theme !== undefined && ALLOWED_THEMES.has(theme) ? theme : existing.theme;
     const nextRole = role !== undefined ? (role === 'admin' ? 'admin' : 'user') : existing.role;
+    const nextPhone = whatsapp_phone !== undefined
+      ? (String(whatsapp_phone || '').trim() ? normalizeWhatsappPhone(whatsapp_phone) : null)
+      : existing.whatsapp_phone;
 
     let nextPinHash = existing.pin_hash;
     if (pin !== undefined && pin !== null && String(pin).trim() !== '') {
@@ -448,10 +498,10 @@ router.put('/users/:id', requireAdmin, async (req, res) => {
 
     const upd = await pool.query(
       `UPDATE users
-       SET display_name = $1, theme = $2, role = $3, pin_hash = $4
-       WHERE id = $5
-       RETURNING id, username, display_name, role, theme, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at;`,
-      [nextDisplay, nextTheme, nextRole, nextPinHash, targetId]
+       SET display_name = $1, theme = $2, role = $3, pin_hash = $4, whatsapp_phone = $5
+       WHERE id = $6
+       RETURNING id, username, display_name, role, theme, avatar, whatsapp_phone, (telegram_chat_id IS NOT NULL) AS telegram_linked, created_at;`,
+      [nextDisplay, nextTheme, nextRole, nextPinHash, nextPhone, targetId]
     );
     res.json(upd.rows[0]);
   } catch (error) {

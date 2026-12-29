@@ -255,6 +255,7 @@ const initDB = async () => {
       await pool.query(`ALTER TABLE gastos ADD COLUMN IF NOT EXISTS billetera_viaje VARCHAR(60);`);
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS travel_config JSONB;`);
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar VARCHAR(60);`);
+      await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_phone VARCHAR(30);`);
       await pool.query(`
         UPDATE compras_tarjeta
         SET tarjeta_id = (SELECT id FROM tarjetas ORDER BY es_default DESC, id ASC LIMIT 1)
@@ -280,6 +281,16 @@ const initDB = async () => {
       );
     `);
     await pool.query(`ALTER TABLE webhook_events ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT;`);
+    await pool.query(`ALTER TABLE webhook_events ADD COLUMN IF NOT EXISTS whatsapp_message_id VARCHAR(128);`);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS whatsapp_pending_edits (
+        phone VARCHAR(30) PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        gasto_id INTEGER NOT NULL REFERENCES gastos(id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS telegram_pending_edits (
