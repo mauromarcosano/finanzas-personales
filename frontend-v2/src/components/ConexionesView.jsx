@@ -20,8 +20,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE, MP_CONFIG } from '../config';
-import { getCurrencyMeta } from '../services/currencyService';
-import { getExpenseVisual, formatRelativeExpenseDate } from '../utils/expenseVisuals';
+import { getCurrencyMeta, formatShortTravelAmount } from '../services/currencyService';
+import { getExpenseVisual, formatRelativeExpenseDate, formatCompactRelativeDate } from '../utils/expenseVisuals';
 import {
   getPushEnvironment,
   getActiveBrowserSubscription,
@@ -946,6 +946,7 @@ export default function ConexionesView({
               const visual = getExpenseVisual(g);
               const Icon = visual.Icon;
               const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
+              const shortTravelAmt = isForeign ? formatShortTravelAmount(g) : null;
               return (
                 <button
                   key={g.id}
@@ -954,31 +955,45 @@ export default function ConexionesView({
                   onClick={() => setEditingGasto && setEditingGasto(g)}
                 >
                   <div className="ios-movement-icon" style={{ background: visual.bg, color: visual.color }}>
-                    <Icon size={17} />
+                    <Icon size={18} />
                   </div>
-                  <div className="ios-movement-info">
-                    <div className="ios-movement-title-line">
-                      <span className="ios-movement-title">{g.descripcion}</span>
-                      {isForeign && (
-                        <span className="expense-flag-badge">{getCurrencyMeta(g.moneda_origen).flag}</span>
-                      )}
+                  <div className="ios-movement-body">
+                    <div className="ios-movement-top-row">
+                      <div className="ios-movement-title-wrap">
+                        <span className="ios-movement-title">{g.descripcion}</span>
+                      </div>
+                      <div className="ios-movement-amount tabular-nums">
+                        -${parseFloat(g.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                      </div>
                     </div>
-                    <div className="ios-movement-sub">
-                      {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
-                        <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
-                      )}
-                      <span>
-                        {(g.categoria || 'Otros').replace(/_/g, ' ')}
-                        {g.subcategoria && g.subcategoria !== 'Otros' ? ` · ${g.subcategoria.replace(/_/g, ' ')}` : ''}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="ios-movement-right tabular-nums">
-                    <div className="ios-movement-amount">
-                      -${parseFloat(g.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
-                    </div>
-                    <div className="ios-movement-date">
-                      {formatRelativeExpenseDate(g.fecha)}
+                    <div className="ios-movement-bottom-row">
+                      <div className="ios-movement-sub">
+                        {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
+                          <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
+                        )}
+                        <span className="ios-movement-cat-text">
+                          {(g.categoria || 'Otros').replace(/_/g, ' ')}
+                          <span className="desktop-only">
+                            {g.subcategoria && g.subcategoria !== 'Otros' ? ` · ${g.subcategoria.replace(/_/g, ' ')}` : ''}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="ios-movement-meta tabular-nums">
+                        {isForeign && shortTravelAmt ? (
+                          <span className="ios-movement-foreign-inline">
+                            <span className="expense-flag-badge">{getCurrencyMeta(g.moneda_origen).flag}</span>
+                            <span>{shortTravelAmt}</span>
+                            <span className="meta-dot">·</span>
+                            <span className="mobile-only">{formatCompactRelativeDate(g.fecha)}</span>
+                            <span className="desktop-only">{formatRelativeExpenseDate(g.fecha)}</span>
+                          </span>
+                        ) : (
+                          <>
+                            <span className="mobile-only">{formatCompactRelativeDate(g.fecha)}</span>
+                            <span className="desktop-only">{formatRelativeExpenseDate(g.fecha)}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </button>

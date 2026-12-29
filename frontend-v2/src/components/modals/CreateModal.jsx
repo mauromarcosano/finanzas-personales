@@ -43,11 +43,32 @@ const formatShortDay = (ymd) => {
   return match ? `${match[3]}/${match[2]}` : '';
 };
 
-const getTodayYmd = () => new Date().toLocaleDateString('en-CA');
+const getTodayYmd = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Argentina/Buenos_Aires',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+}).format(new Date());
+
 const getYesterdayYmd = () => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toLocaleDateString('en-CA');
+  const d = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+};
+
+const parseDecimalInput = (raw) => {
+  const cleaned = String(raw || '').replace(/[^\d.,]/g, '').replace(',', '.');
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
+
+const isTouchDevice = () => {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(pointer: coarse)').matches;
 };
 
 /**
@@ -93,6 +114,7 @@ const CreateModal = ({
     return 'Debito_Efectivo';
   });
   const [montoValue, setMontoValue] = useState(0);
+  const [montoInput, setMontoInput] = useState('');
   const [cuotasValue, setCuotasValue] = useState(1);
   const [customCuotasOpen, setCustomCuotasOpen] = useState(false);
   const [montoTipo, setMontoTipo] = useState('por_cuota');
@@ -299,16 +321,19 @@ const CreateModal = ({
           <div className="ux-amount-row">
             <span className="ux-amount-symbol tabular-nums">{curMeta.symbol}</span>
             <input
-              type="number"
-              step="0.01"
-              min="0.01"
+              type="text"
               inputMode="decimal"
               name="monto_display"
               required
               className="ux-amount-input tabular-nums"
               placeholder="0"
-              onChange={e => setMontoValue(parseFloat(e.target.value) || 0)}
-              autoFocus
+              value={montoInput}
+              onChange={e => {
+                const raw = e.target.value.replace(/[^\d.,]/g, '');
+                setMontoInput(raw);
+                setMontoValue(parseDecimalInput(raw));
+              }}
+              autoFocus={!isTouchDevice()}
             />
           </div>
 
@@ -445,6 +470,7 @@ const CreateModal = ({
             name="descripcion"
             required
             className="ux-text-input"
+            enterKeyHint="done"
             placeholder={isSuscripcion ? 'Ej: Spotify, Netflix, Seguro' : (effectiveCurrency !== 'ARS' ? 'Ej: Cena, Supermercado, Praia' : 'Ej: Almuerzo, Nafta, Farmacia')}
           />
         </div>

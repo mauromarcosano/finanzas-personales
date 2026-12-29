@@ -241,3 +241,16 @@ export const formatTravelSubtitle = (gasto) => {
     ? `${meta.symbol} ${formattedAmt} · ${walletMeta.shortLabel}`
     : `${meta.symbol} ${formattedAmt}`;
 };
+
+export const formatShortTravelAmount = (gasto) => {
+  const cur = String(gasto?.moneda_origen || 'ARS').toUpperCase();
+  if (cur === 'ARS') return null;
+  const rawAmt = parseFloat(gasto?.monto_origen);
+  if (!Number.isFinite(rawAmt) || rawAmt <= 0) return null;
+  const meta = getCurrencyMeta(cur);
+  const formattedAmt = rawAmt.toLocaleString('es-AR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  return `${meta.symbol} ${formattedAmt}`;
+};

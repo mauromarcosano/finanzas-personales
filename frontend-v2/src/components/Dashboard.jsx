@@ -17,8 +17,8 @@ import {
 import { motion } from 'framer-motion';
 import ReactCountUp from 'react-countup';
 import BankBadge from './BankBadge';
-import { getCurrencyMeta, formatTravelSubtitle } from '../services/currencyService';
-import { getExpenseVisual, formatRelativeExpenseDate } from '../utils/expenseVisuals';
+import { getCurrencyMeta, formatTravelSubtitle, formatShortTravelAmount } from '../services/currencyService';
+import { getExpenseVisual, formatRelativeExpenseDate, formatCompactRelativeDate, cleanExpenseTitle } from '../utils/expenseVisuals';
 
 const CountUp = ReactCountUp.default || ReactCountUp;
 
@@ -198,7 +198,7 @@ const Dashboard = ({
             <>
               <span>{Math.round(tarjetaShare)}% tarjeta · {Math.round(debitoShare)}% débito/efectivo</span>
               {foreignCount > 0 && (
-                <span> · {foreignCount} viaje</span>
+                <span> · {foreignCount} en viaje</span>
               )}
             </>
           ) : (
@@ -274,8 +274,8 @@ const Dashboard = ({
             <div style={{ width: '100%', height: '3px', background: 'var(--border-subtle)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.4rem' }}>
               <div style={{ width: `${Math.min(100, mayorPct)}%`, height: '100%', background: 'var(--primary)', borderRadius: '999px', transition: 'width 0.5s ease' }} />
             </div>
-            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {mayorGasto.descripcion}
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.25, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+              {cleanExpenseTitle(mayorGasto.descripcion)}
             </div>
           </div>
         ) : (
@@ -337,7 +337,7 @@ const Dashboard = ({
               <input
                 type="text"
                 className="filter-input"
-                placeholder="Buscar movimiento o categoría..."
+                placeholder="Buscar gasto..."
                 value={searchQuery}
                 onChange={e => setSearchQuery && setSearchQuery(e.target.value)}
               />
@@ -459,6 +459,7 @@ const Dashboard = ({
               const isForeign = g.moneda_origen && g.moneda_origen !== 'ARS';
               const foreignMeta = isForeign ? getCurrencyMeta(g.moneda_origen) : null;
               const travelSub = isForeign ? formatTravelSubtitle(g) : null;
+              const shortTravelAmt = isForeign ? formatShortTravelAmount(g) : null;
               const visual = getExpenseVisual(g);
               const Icon = visual.Icon;
               const catText = (g.categoria || 'Otros').replace(/_/g, ' ');
@@ -488,52 +489,63 @@ const Dashboard = ({
                   }}
                 >
                   <div className="ios-movement-icon" style={{ background: visual.bg, color: visual.color }}>
-                    <Icon size={17} />
+                    <Icon size={18} />
                   </div>
 
-                  <div className="ios-movement-info">
-                    <div className="ios-movement-title-line">
-                      <span className="ios-movement-title">{g.descripcion}</span>
-                      {isForeign && (
-                        <span className="expense-flag-badge" title={`${foreignMeta.label}${g.billetera_viaje ? ` · ${g.billetera_viaje}` : ''}`}>
-                          {foreignMeta.flag}
+                  <div className="ios-movement-body">
+                    <div className="ios-movement-top-row">
+                      <div className="ios-movement-title-wrap">
+                        <span className="ios-movement-title">{g.descripcion}</span>
+                      </div>
+                      <div className="ios-movement-amount tabular-nums">
+                        -${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                      </div>
+                    </div>
+
+                    <div className="ios-movement-bottom-row">
+                      <div className="ios-movement-sub">
+                        {g.metodo_pago === 'Tarjeta_Credito' && (
+                          g.tarjeta_banco
+                            ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={13} />
+                            : <CreditCard size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
+                        )}
+                        {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
+                          <>
+                            <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
+                            <span className="mp-origin-badge">MP</span>
+                          </>
+                        )}
+                        <span className="ios-movement-cat-text">
+                          {catText}
+                          <span className="desktop-only">{subText}</span>
                         </span>
-                      )}
-                      {g.pendiente_revision && (
-                        <span className="pending-badge-chip">Por ordenar</span>
-                      )}
-                    </div>
-                    <div className="ios-movement-sub">
-                      {g.metodo_pago === 'Tarjeta_Credito' && (
-                        g.tarjeta_banco
-                          ? <BankBadge banco={g.tarjeta_banco} nombre={g.tarjeta_nombre} size={13} />
-                          : <CreditCard size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-                      )}
-                      {(g.origen === 'mercadopago' || g.metodo_pago === 'Mercado Pago') && (
-                        <>
-                          <BankBadge banco="mercadopago" nombre="Mercado Pago" size={13} />
-                          <span className="mp-origin-badge">MP</span>
-                        </>
-                      )}
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {catText}{subText}
-                      </span>
-                    </div>
-                  </div>
+                        {g.pendiente_revision && (
+                          <span className="pending-badge-chip">Por ordenar</span>
+                        )}
+                      </div>
 
-                  <div className="ios-movement-right tabular-nums">
-                    <div className="ios-movement-amount">
-                      -${parseFloat(g.monto).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+                      <div className="ios-movement-meta tabular-nums">
+                        {isForeign && shortTravelAmt ? (
+                          <>
+                            <span className="mobile-only ios-movement-foreign-inline" title={travelSub || ''}>
+                              <span className="expense-flag-badge">{foreignMeta.flag}</span>
+                              <span>{shortTravelAmt}</span>
+                              <span className="meta-dot">·</span>
+                              <span>{formatCompactRelativeDate(g.fecha)}</span>
+                            </span>
+                            <span className="desktop-only ios-movement-foreign-inline">
+                              <span className="expense-flag-badge">{foreignMeta.flag}</span>
+                              <span>{travelSub} · {formatRelativeExpenseDate(g.fecha)}</span>
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="mobile-only">{formatCompactRelativeDate(g.fecha)}</span>
+                            <span className="desktop-only">{formatRelativeExpenseDate(g.fecha)}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    {travelSub ? (
-                      <div className="ios-movement-date">
-                        {travelSub} · {formatRelativeExpenseDate(g.fecha)}
-                      </div>
-                    ) : (
-                      <div className="ios-movement-date">
-                        {formatRelativeExpenseDate(g.fecha)}
-                      </div>
-                    )}
                   </div>
 
                   <button

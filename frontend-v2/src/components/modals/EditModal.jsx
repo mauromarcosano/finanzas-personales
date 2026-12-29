@@ -4,6 +4,23 @@ import CardSelector from '../CardSelector';
 import BottomSheet from '../BottomSheet';
 import { getCurrencyMeta, formatTravelSubtitle } from '../../services/currencyService';
 
+const parseDecimalInput = (raw) => {
+  const cleaned = String(raw || '').replace(/[^\d.,]/g, '').replace(',', '.');
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+};
+
+const formatArDateYmd = (dateValue) => {
+  const d = dateValue ? new Date(dateValue) : new Date();
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(safe);
+};
+
 const EditModal = ({
   editingGasto,
   setEditingGasto,
@@ -14,11 +31,20 @@ const EditModal = ({
   fetchTarjetas
 }) => {
   const [selectedCat, setSelectedCat] = useState(editingGasto.categoria || 'Otros');
+  const [selectedSubCat, setSelectedSubCat] = useState(editingGasto.subcategoria || 'Otros');
+  const [montoInput, setMontoInput] = useState(String(editingGasto.monto ?? '').replace('.', ','));
   const [metodoPago, setMetodoPago] = useState(editingGasto.metodo_pago || 'Debito_Efectivo');
   const defaultCard = tarjetas.find(t => t.es_default) || tarjetas[0] || null;
   const [selectedTarjetaId, setSelectedTarjetaId] = useState(
     editingGasto.tarjeta_id ? String(editingGasto.tarjeta_id) : (defaultCard ? String(defaultCard.id) : '')
   );
+
+  const handleCategoryChange = (nextCat) => {
+    setSelectedCat(nextCat);
+    const catObj = categoriasConfig.find(c => c.id === nextCat);
+    const subs = Array.isArray(catObj?.subcategorias) ? catObj.subcategorias : [];
+    setSelectedSubCat(subs.length > 0 ? subs[0].id : 'Otros');
+  };
 
   const onDeleteClick = async () => {
     const deleted = await handleDelete(editingGasto.id);
@@ -62,14 +88,23 @@ const EditModal = ({
             </div>
             <div className="form-group">
               <label>Monto</label>
-              <input type="number" name="monto" defaultValue={editingGasto.monto} required min="0" step="0.01" className="tabular-nums" />
+              <input type="hidden" name="monto" value={parseDecimalInput(montoInput)} />
+              <input
+                type="text"
+                inputMode="decimal"
+                value={montoInput}
+                onChange={e => setMontoInput(e.target.value.replace(/[^\d.,]/g, ''))}
+                required
+                className="tabular-nums"
+                placeholder="0"
+              />
             </div>
           </div>
 
           <div className="form-grid-2">
             <div className="form-group">
               <label>Categoría</label>
-              <select name="categoria" required value={selectedCat} onChange={e => setSelectedCat(e.target.value)}>
+              <select name="categoria" required value={selectedCat} onChange={e => handleCategoryChange(e.target.value)}>
                 {categoriasConfig.map(cat => (
                   <option key={cat.id} value={cat.id}>{cat.label}</option>
                 ))}
@@ -77,7 +112,7 @@ const EditModal = ({
             </div>
             <div className="form-group">
               <label>Subcategoría</label>
-              <select name="subcategoria" required defaultValue={editingGasto.subcategoria || 'Otros'}>
+              <select name="subcategoria" required value={selectedSubCat} onChange={e => setSelectedSubCat(e.target.value)}>
                 {(() => {
                   const catData = categoriasConfig.find(c => c.id === selectedCat);
                   if (!catData || !catData.subcategorias.length) {
@@ -110,7 +145,7 @@ const EditModal = ({
                 name="fecha"
                 required
                 className="tabular-nums"
-                defaultValue={editingGasto.fecha ? new Date(editingGasto.fecha).toLocaleDateString('en-CA') : new Date().toLocaleDateString('en-CA')}
+                defaultValue={formatArDateYmd(editingGasto.fecha)}
               />
             </div>
           </div>

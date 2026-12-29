@@ -12,7 +12,7 @@ import { toast } from 'sonner';
 import BottomSheet from '../BottomSheet';
 import { API_BASE } from '../../config';
 import { getCurrencyMeta, formatTravelSubtitle } from '../../services/currencyService';
-import { formatRelativeExpenseDate, getShortCategoryLabel } from '../../utils/expenseVisuals';
+import { formatRelativeExpenseDate, getShortCategoryLabel, getExpenseVisual } from '../../utils/expenseVisuals';
 
 const GENERIC_DESCS = new Set([
   'gasto',
@@ -343,6 +343,8 @@ export default function PendingReviewModal({
             <div className="pending-cat-grid">
               {categoriasConfig.map(cat => {
                 const isActive = selectedCat === cat.id;
+                const visual = getExpenseVisual({ categoria: cat.id });
+                const CatIcon = visual.Icon;
                 return (
                   <button
                     key={cat.id}
@@ -350,7 +352,12 @@ export default function PendingReviewModal({
                     className={`pending-cat-btn ${isActive ? 'active' : ''}`}
                     onClick={() => handleSelectCategory(cat)}
                   >
-                    <span className="pending-cat-emoji">{cat.emoji || '🏷️'}</span>
+                    <span
+                      className="pending-cat-icon-badge"
+                      style={{ background: visual.bg, color: visual.color }}
+                    >
+                      <CatIcon size={14} />
+                    </span>
                     <span className="pending-cat-text">{getShortCategoryLabel(cat)}</span>
                     {isActive && <Check size={13} strokeWidth={2.8} className="pending-cat-check" />}
                   </button>
