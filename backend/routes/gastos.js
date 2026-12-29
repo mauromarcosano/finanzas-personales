@@ -3,6 +3,7 @@ const router = express.Router();
 const pool = require('../db');
 const { appendGastoToSheets } = require('../googleSheets');
 const { addMonthsToYmd, normalizeFechaForDb } = require('../utils/date.utils');
+const { extractRulePattern } = require('../services/rules.service');
 
 let onGastoCreatedFn = null;
 router.setOnGastoCreated = (fn) => {
@@ -345,6 +346,123 @@ router.get('/stats/monthly', async (req, res) => {
   }
 });
 
+// GET /api/gastos/pending -> Gastos automáticos pendientes de revisión/categorización
+router.get('/pending', async (req, res) => {
+  try {
+    const userId = req.userId || 1;
+    const result = await pool.query(
+      `SELECT g.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
+       FROM gastos g
+       LEFT JOIN tarjetas t ON g.tarjeta_id = t.id
+       WHERE g.user_id = $1 AND g.pendiente_revision = true
+       ORDER BY g.fecha DESC
+       LIMIT 100;`,
+      [userId]
+    );
+    res.json({ count: result.rows.length, items: result.rows });
+  } catch (err) {
+    console.error('Error obteniendo gastos pendientes:', err);
+    res.status(500).json({ error: 'Error al obtener gastos pendientes' });
+  }
+});
+
+// POST /api/gastos/:id/categorize -> Categoriza un gasto pendiente y opcionalmente recuerda la regla
+router.post('/:id/categorize', async (req, res) => {
+  try {
+    const userId = req.userId || 1;
+    const { id } = req.params;
+    const { categoria, subcategoria, descripcion, remember_rule } = req.body || {};
+
+    if (!categoria || typeof categoria !== 'string' || !categoria.trim()) {
+      return res.status(400).json({ error: 'Categoría requerida' });
+    }
+
+    const existingRes = await pool.query(
+      'SELECT id, descripcion, categoria, subcategoria FROM gastos WHERE id = $1 AND user_id = $2;',
+      [id, userId]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Gasto no encontrado' });
+    }
+
+    const originalDesc = String(existingRes.rows[0].descripcion || '').trim();
+    const nextCat = categoria.trim();
+    const nextSub = (typeof subcategoria === 'string' && subcategoria.trim()) ? subcategoria.trim() : 'Otros';
+    const cleanInputDesc = typeof descripcion === 'string' ? descripcion.trim() : '';
+    const nextDesc = cleanInputDesc || originalDesc;
+
+    const updRes = await pool.query(
+      `WITH updated AS (
+         UPDATE gastos
+         SET descripcion = $1,
+             categoria = $2,
+             subcategoria = $3,
+             pendiente_revision = false
+         WHERE id = $4 AND user_id = $5
+         RETURNING *
+       )
+       SELECT u.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
+       FROM updated u
+       LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;`,
+      [nextDesc, nextCat, nextSub, id, userId]
+    );
+
+    const updatedGasto = updRes.rows[0];
+    let ruleSaved = null;
+
+    if (remember_rule === true) {
+      const patron = extractRulePattern(originalDesc);
+      if (patron) {
+        const descOverride = (cleanInputDesc && cleanInputDesc !== originalDesc) ? cleanInputDesc : null;
+        const ruleRes = await pool.query(
+          `INSERT INTO reglas_categorizacion (user_id, patron, descripcion_override, categoria, subcategoria, created_at)
+           VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+           ON CONFLICT (user_id, patron) DO UPDATE
+           SET descripcion_override = EXCLUDED.descripcion_override,
+               categoria = EXCLUDED.categoria,
+               subcategoria = EXCLUDED.subcategoria,
+               created_at = CURRENT_TIMESTAMP
+           RETURNING *;`,
+          [userId, patron, descOverride, nextCat, nextSub]
+        );
+        ruleSaved = ruleRes.rows[0] || null;
+      }
+    }
+
+    res.json({ gasto: updatedGasto, rule_saved: ruleSaved });
+  } catch (err) {
+    console.error('Error categorizando gasto pendiente:', err);
+    res.status(500).json({ error: 'Error al categorizar el gasto' });
+  }
+});
+
+// POST /api/gastos/:id/dismiss-pending -> Quita el estado pendiente dejando el gasto como está
+router.post('/:id/dismiss-pending', async (req, res) => {
+  try {
+    const userId = req.userId || 1;
+    const { id } = req.params;
+    const updRes = await pool.query(
+      `WITH updated AS (
+         UPDATE gastos
+         SET pendiente_revision = false
+         WHERE id = $1 AND user_id = $2
+         RETURNING *
+       )
+       SELECT u.*, t.nombre AS tarjeta_nombre, t.banco AS tarjeta_banco, t.color AS tarjeta_color
+       FROM updated u
+       LEFT JOIN tarjetas t ON u.tarjeta_id = t.id;`,
+      [id, userId]
+    );
+    if (updRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Gasto no encontrado' });
+    }
+    res.json(updRes.rows[0]);
+  } catch (err) {
+    console.error('Error descartando pendiente:', err);
+    res.status(500).json({ error: 'Error al actualizar el gasto' });
+  }
+});
+
 router.put('/:id', async (req, res) => {
   try {
     const userId = req.userId || 1;
@@ -375,7 +493,8 @@ router.put('/:id', async (req, res) => {
               moneda_origen = COALESCE($10, moneda_origen),
               monto_origen = COALESCE($11, monto_origen),
               cotizacion_aplicada = COALESCE($12, cotizacion_aplicada),
-              billetera_viaje = CASE WHEN $13::boolean THEN $14 ELSE billetera_viaje END
+              billetera_viaje = CASE WHEN $13::boolean THEN $14 ELSE billetera_viaje END,
+              pendiente_revision = false
           WHERE id = $8 AND user_id = $9
           RETURNING *
         )
@@ -397,7 +516,8 @@ router.put('/:id', async (req, res) => {
               moneda_origen = COALESCE($9, moneda_origen),
               monto_origen = COALESCE($10, monto_origen),
               cotizacion_aplicada = COALESCE($11, cotizacion_aplicada),
-              billetera_viaje = CASE WHEN $12::boolean THEN $13 ELSE billetera_viaje END
+              billetera_viaje = CASE WHEN $12::boolean THEN $13 ELSE billetera_viaje END,
+              pendiente_revision = false
           WHERE id = $7 AND user_id = $8
           RETURNING *
         )

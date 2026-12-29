@@ -396,6 +396,32 @@ const initDB = async () => {
     await pool.query('ALTER TABLE gastos ADD COLUMN IF NOT EXISTS external_id TEXT;');
     await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_gastos_external_id ON gastos(external_id);');
     await pool.query("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS origen VARCHAR(30) DEFAULT 'manual';");
+    await pool.query('ALTER TABLE gastos ADD COLUMN IF NOT EXISTS pendiente_revision BOOLEAN NOT NULL DEFAULT false;');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_gastos_user_pendiente ON gastos(user_id, fecha DESC) WHERE pendiente_revision = true;');
+
+    // Web Push (iOS PWA / Desktop) — claves VAPID auto-generadas y suscripciones por usuario
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS push_vapid_config (
+        id INT PRIMARY KEY DEFAULT 1,
+        public_key TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT 'mailto:alertas@mibilletera.app',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);');
 
     dbReady = true;
     await refreshRemindersCache().catch(() => {});
@@ -442,6 +468,7 @@ const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder,
 const { router: authRouter, JWT_SECRET, setOnUsersChanged } = require('./routes/auth');
 const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
+const pushRouter = require('./routes/push');
 const cotizacionesRouter = require('./routes/cotizaciones');
 const { getCachedTravelRatesPayload, resolveTravelRate } = cotizacionesRouter;
 const {
@@ -575,6 +602,7 @@ app.use('/api/recordatorio', recordatorioRouter);
 app.use('/api/webhooks', webhooksRouter);
 app.use('/api/presupuestos', presupuestosRouter);
 app.use('/api/mercadopago', mercadopagoRouter);
+app.use('/api/push', pushRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -1110,7 +1138,7 @@ const aplicarEdicionGastoTelegram = async (userId, chatId, gastoId, textoUsuario
   }
 
   const updateRes = await pool.query(
-    `UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3 WHERE id = $4 AND user_id = $5 RETURNING *;`,
+    `UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3, pendiente_revision = false WHERE id = $4 AND user_id = $5 RETURNING *;`,
     [categorizado.descripcion, categorizado.categoria, categorizado.subcategoria, gastoId, userId]
   );
   const gastoActualizado = updateRes.rows[0];
@@ -2573,7 +2601,7 @@ bot.on('callback_query', async (query) => {
         : 'Otros';
 
       const updRes = await pool.query(
-        'UPDATE gastos SET categoria = $1, subcategoria = $2 WHERE id = $3 AND user_id = $4 RETURNING *;',
+        'UPDATE gastos SET categoria = $1, subcategoria = $2, pendiente_revision = false WHERE id = $3 AND user_id = $4 RETURNING *;',
         [selectedCat.id, subcategoria, gastoId, userId]
       );
       await pool.query('DELETE FROM telegram_pending_edits WHERE chat_id = $1;', [chatId]);

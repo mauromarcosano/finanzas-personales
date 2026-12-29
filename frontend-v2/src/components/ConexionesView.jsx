@@ -13,12 +13,23 @@ import {
   AlertCircle,
   AlertTriangle,
   ExternalLink,
-  MessageCircle
+  MessageCircle,
+  Bell,
+  Share,
+  PlusSquare
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE, MP_CONFIG } from '../config';
 import { getCurrencyMeta } from '../services/currencyService';
 import { getExpenseVisual, formatRelativeExpenseDate } from '../utils/expenseVisuals';
+import {
+  getPushEnvironment,
+  getActiveBrowserSubscription,
+  fetchPushServerStatus,
+  subscribeDeviceToPush,
+  unsubscribeDeviceFromPush,
+  sendTestPushNotification
+} from '../services/pushService';
 import BankBadge from './BankBadge';
 
 export default function ConexionesView({
@@ -33,7 +44,8 @@ export default function ConexionesView({
   onOpenTarjetas,
   onRefreshData,
   isRefreshing,
-  setEditingGasto
+  setEditingGasto,
+  onPushStatusChange
 }) {
   const [showWebhookPanel, setShowWebhookPanel] = useState(false);
   const [linkCodeData, setLinkCodeData] = useState(null);
@@ -48,6 +60,28 @@ export default function ConexionesView({
   const [waPhoneInput, setWaPhoneInput] = useState(currentUser?.whatsapp_phone || '');
   const [waSaving, setWaSaving] = useState(false);
   const [waStatus, setWaStatus] = useState(null);
+  const [pushEnv, setPushEnv] = useState(() => getPushEnvironment());
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushServerCount, setPushServerCount] = useState(0);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+
+  const refreshPushState = async () => {
+    const env = getPushEnvironment();
+    setPushEnv(env);
+    try {
+      const sub = await getActiveBrowserSubscription();
+      const hasSub = Boolean(sub);
+      setPushSubscribed(hasSub);
+      const srv = await fetchPushServerStatus().catch(() => null);
+      if (srv) setPushServerCount(srv.subscribedCount || 0);
+      if (onPushStatusChange) onPushStatusChange(hasSub || (srv?.subscribedCount || 0) > 0);
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    refreshPushState();
+  }, []);
 
   useEffect(() => {
     setWaPhoneInput(currentUser?.whatsapp_phone || '');
@@ -65,6 +99,7 @@ export default function ConexionesView({
   }, []);
 
   const connectedCount =
+    (pushSubscribed || pushServerCount > 0 ? 1 : 0) +
     (currentUser?.telegram_linked ? 1 : 0) +
     (currentUser?.whatsapp_phone ? 1 : 0) +
     (currentUser?.webhook_token ? 1 : 0) +
@@ -276,6 +311,54 @@ export default function ConexionesView({
     }
   };
 
+  const handleEnablePush = async () => {
+    setPushBusy(true);
+    try {
+      const res = await subscribeDeviceToPush();
+      setPushSubscribed(true);
+      setPushServerCount(res.subscribedCount || 1);
+      setPushEnv(getPushEnvironment());
+      if (onPushStatusChange) onPushStatusChange(true);
+      toast.success('¡Alertas activadas en este dispositivo!');
+    } catch (err) {
+      setPushEnv(getPushEnvironment());
+      toast.error(err.message || 'No se pudieron activar las alertas');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    try {
+      const res = await unsubscribeDeviceFromPush();
+      setPushSubscribed(false);
+      setPushServerCount(res.subscribedCount || 0);
+      if (onPushStatusChange) onPushStatusChange((res.subscribedCount || 0) > 0);
+      toast.success('Alertas desactivadas en este dispositivo');
+    } catch (err) {
+      toast.error(err.message || 'No se pudo desactivar');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushTesting(true);
+    try {
+      const res = await sendTestPushNotification();
+      if (res.ok) {
+        toast.success('Notificación de prueba enviada');
+      } else {
+        toast.error('No hay dispositivos activos que reciban alertas todavía');
+      }
+    } catch (err) {
+      toast.error(err.message || 'Error enviando notificación de prueba');
+    } finally {
+      setPushTesting(false);
+    }
+  };
+
   const mpInfo = mpStatus?.integration || null;
   const mpLastSyncLabel = mpInfo?.last_sync_at
     ? new Date(mpInfo.last_sync_at).toLocaleString('es-AR', {
@@ -393,6 +476,22 @@ export default function ConexionesView({
             <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
               Pegá este secreto en Google Apps Script (Ualá / ARQ Gmail) o Atajos de iPhone (Apple Pay).
             </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '0.55rem', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <span><b>ARQ:</b></span>
+                <code className="conn-code-cmd" style={{ fontSize: '0.66rem', wordBreak: 'break-all' }}>{API_BASE}/api/webhooks/arq</code>
+                <button type="button" className="secondary" style={{ height: '22px', padding: '0 0.45rem', fontSize: '0.66rem' }} onClick={() => copyText(`${API_BASE}/api/webhooks/arq`, 'URL ARQ copiada')}>
+                  Copiar
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <span><b>Ualá:</b></span>
+                <code className="conn-code-cmd" style={{ fontSize: '0.66rem', wordBreak: 'break-all' }}>{API_BASE}/api/webhooks/uala</code>
+                <button type="button" className="secondary" style={{ height: '22px', padding: '0 0.45rem', fontSize: '0.66rem' }} onClick={() => copyText(`${API_BASE}/api/webhooks/uala`, 'URL Ualá copiada')}>
+                  Copiar
+                </button>
+              </div>
+            </div>
             <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
               <input
                 type="text"
@@ -421,6 +520,90 @@ export default function ConexionesView({
               </button>
             </div>
           </div>
+        )}
+      </section>
+
+      {/* 1b. Notificaciones iPhone (Web Push PWA) */}
+      <section className={`conn-mp-card conn-push-card ${pushSubscribed || pushServerCount > 0 ? 'linked' : ''}`}>
+        <div className="conn-mp-top">
+          <div className="conn-push-badge">
+            <Bell size={21} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span className="conn-mp-title">Notificaciones iPhone (Push)</span>
+              {(pushSubscribed || pushServerCount > 0) && (
+                <span className="conn-connected-pill">Activas</span>
+              )}
+            </div>
+            <div className="conn-mp-meta">
+              {pushSubscribed
+                ? 'Te avisamos apenas entra un gasto de ARQ o Ualá para ordenarlo en 1 toque'
+                : 'Recibí alertas en tu pantalla bloqueada sin Telegram, sin Meta y sin dejar la PC prendida'}
+            </div>
+          </div>
+        </div>
+
+        {pushEnv.isIOS && !pushEnv.isStandalone ? (
+          <div className="conn-mp-notice">
+            <div style={{ fontWeight: 600, fontSize: '0.78rem', marginBottom: '0.35rem', color: 'var(--text-main)' }}>
+              2 pasos para activar alertas en tu iPhone:
+            </div>
+            <div style={{ fontSize: '0.74rem', lineHeight: 1.5, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Share size={13} style={{ flexShrink: 0 }} /> 1. Tocá el botón <b>Compartir</b> en Safari
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <PlusSquare size={13} style={{ flexShrink: 0 }} /> 2. Elegí <b>Agregar a pantalla de inicio</b> y abrí la app desde ahí
+              </span>
+            </div>
+          </div>
+        ) : pushEnv.permission === 'denied' ? (
+          <div className="conn-mp-notice">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600, fontSize: '0.78rem', marginBottom: '0.2rem' }}>
+              <AlertTriangle size={14} /> Permiso bloqueado en el dispositivo
+            </div>
+            <div style={{ fontSize: '0.73rem', lineHeight: 1.45, color: 'var(--text-secondary)' }}>
+              Andá a <b>Configuración de iPhone → Notificaciones → Mi Billetera</b> y activá &ldquo;Permitir notificaciones&rdquo;.
+            </div>
+          </div>
+        ) : pushSubscribed ? (
+          <div className="conn-mp-actions">
+            <button
+              type="button"
+              className="primary"
+              style={{ flex: 1, height: '40px', borderRadius: '11px' }}
+              onClick={handleTestPush}
+              disabled={pushTesting || pushBusy}
+            >
+              <Bell size={14} />
+              <span>{pushTesting ? 'Enviando...' : 'Enviar prueba'}</span>
+            </button>
+            <button
+              type="button"
+              className="danger-ghost"
+              style={{ height: '40px', borderRadius: '11px' }}
+              onClick={handleDisablePush}
+              disabled={pushBusy || pushTesting}
+            >
+              <span>Desactivar</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="primary"
+            style={{ width: '100%', height: '42px', borderRadius: '11px' }}
+            onClick={handleEnablePush}
+            disabled={pushBusy || !pushEnv.supportsPush}
+          >
+            <Bell size={15} />
+            <span>
+              {pushBusy
+                ? 'Activando alertas...'
+                : (pushEnv.supportsPush ? 'Activar alertas en este celular' : 'No compatible en este navegador')}
+            </span>
+          </button>
         )}
       </section>
 

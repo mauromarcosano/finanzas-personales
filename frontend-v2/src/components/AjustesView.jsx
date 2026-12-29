@@ -71,7 +71,9 @@ export default function AjustesView({
   onExportCsv,
   onRefreshData,
   isRefreshing,
-  onLockSession
+  onLockSession,
+  pushActive = false,
+  onOpenPushSettings
 }) {
   const displayName = currentUser?.display_name || currentUser?.username || 'Mi Cuenta';
   const activeAvatarId = resolveUserAvatarId(currentUser);
@@ -226,6 +228,17 @@ export default function AjustesView({
               <Bell size={16} />
             </span>
             <span className="ios-settings-title">Recordatorios por Telegram</span>
+            <ChevronRight size={16} className="ios-settings-chevron" />
+          </button>
+
+          <button type="button" className="ios-settings-row" onClick={() => onOpenPushSettings && onOpenPushSettings()}>
+            <span className="ios-settings-icon" style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#10B981' }}>
+              <Bell size={16} />
+            </span>
+            <span className="ios-settings-title">Notificaciones Push (iPhone)</span>
+            {pushActive && (
+              <span className="ios-row-badge">Activas</span>
+            )}
             <ChevronRight size={16} className="ios-settings-chevron" />
           </button>
 

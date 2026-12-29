@@ -17,9 +17,16 @@ import ScanResumenModal from './components/modals/ScanResumenModal';
 import ConfigModal from './components/modals/ConfigModal';
 import BudgetModal from './components/modals/BudgetModal';
 import TravelModeModal from './components/modals/TravelModeModal';
+import PendingReviewModal from './components/modals/PendingReviewModal';
 import AuthLockScreen, { getIsAuthenticated, logoutUser } from './components/AuthLockScreen';
 
 import { API_BASE } from './config';
+import {
+  registerPushServiceWorker,
+  fetchPushServerStatus,
+  getActiveBrowserSubscription,
+  updateAppBadgeCount
+} from './services/pushService';
 import {
   loadTravelConfig,
   saveTravelConfigLocal,
@@ -61,6 +68,10 @@ function App() {
   const [sortBy, setSortBy] = useState('date_desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [mpStatus, setMpStatus] = useState({ loaded: false, configured: false, missing: [], connected: false, integration: null });
+  const [pendingGastos, setPendingGastos] = useState([]);
+  const [isPendingModalOpen, setIsPendingModalOpen] = useState(false);
+  const [initialPendingGastoId, setInitialPendingGastoId] = useState(null);
+  const [pushActive, setPushActive] = useState(false);
   const lastFetchRef = useRef(0);
 
   const openConfigTab = (tab = 'categorias') => {
@@ -286,11 +297,47 @@ function App() {
     }
   };
 
+  const fetchPendingGastos = async () => {
+    try {
+      const res = await fetch(`${API_URL}/pending`);
+      if (res.ok) {
+        const data = await res.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        setPendingGastos(items);
+        updateAppBadgeCount(items.length);
+        return items;
+      }
+    } catch (error) {
+      console.error('Error fetching pending gastos:', error);
+    }
+    return [];
+  };
+
+  const openPendingReview = (gastoId = null) => {
+    setInitialPendingGastoId(gastoId);
+    setIsPendingModalOpen(true);
+  };
+
+  const handlePendingItemResolved = (resolvedGasto, action) => {
+    setPendingGastos(prev => {
+      const next = prev.filter(g => g.id !== resolvedGasto?.id);
+      updateAppBadgeCount(next.length);
+      return next;
+    });
+    if (action === 'delete' && resolvedGasto?.id) {
+      setGastos(prev => prev.filter(g => g.id !== resolvedGasto.id));
+    } else if (resolvedGasto?.id) {
+      setGastos(prev => prev.map(g => g.id === resolvedGasto.id ? resolvedGasto : g));
+    }
+    fetchMonthlyStats(currentDate);
+  };
+
   const refreshAllData = async (manual = false, targetDate = currentDate) => {
     if (manual) setIsRefreshing(true);
     try {
       await Promise.all([
         fetchGastos(targetDate),
+        fetchPendingGastos(),
         fetchCuotas(),
         fetchSuscripciones(),
         fetchTarjetas(),
@@ -311,6 +358,13 @@ function App() {
     fetchCategoriasConfig();
     fetchMpStatus();
     refreshTravelRates(false);
+    registerPushServiceWorker();
+    Promise.all([
+      getActiveBrowserSubscription(),
+      fetchPushServerStatus().catch(() => null)
+    ]).then(([sub, srv]) => {
+      setPushActive(Boolean(sub) || (srv?.subscribedCount || 0) > 0);
+    }).catch(() => {});
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && Date.now() - lastFetchRef.current > 10000) {
@@ -353,6 +407,43 @@ function App() {
     const cleanSearch = params.toString();
     const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
     window.history.replaceState({}, '', nextUrl);
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('review_pending') === '1') {
+      const gastoIdParam = params.get('gasto_id');
+      setCurrentTab('dashboard');
+      fetchPendingGastos().then((items) => {
+        if (items.length > 0) {
+          openPendingReview(gastoIdParam ? Number(gastoIdParam) : items[0].id);
+        }
+      });
+      params.delete('review_pending');
+      params.delete('gasto_id');
+      const cleanSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const handleSwMessage = (event) => {
+        if (event?.data?.type === 'OPEN_PENDING_REVIEW') {
+          const targetId = event.data.gastoId ? Number(event.data.gastoId) : null;
+          setCurrentTab('dashboard');
+          fetchPendingGastos().then((items) => {
+            if (items.length > 0) {
+              openPendingReview(targetId || items[0].id);
+            }
+          });
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      };
+    }
   }, [isAuthenticated]);
 
   const displayGastos = useMemo(() => {
@@ -519,6 +610,11 @@ function App() {
       if (res.ok) {
         const result = await res.json();
         setGastos(prev => prev.map(g => g.id === result.id ? result : g));
+        setPendingGastos(prev => {
+          const next = prev.filter(g => g.id !== result.id);
+          updateAppBadgeCount(next.length);
+          return next;
+        });
         fetchMonthlyStats(currentDate);
         setEditingGasto(null);
         toast.success('Gasto actualizado');
@@ -815,6 +911,8 @@ function App() {
                 setCurrentTab('tarjetas');
                 fetchCuotas();
               }}
+              pendingGastos={pendingGastos}
+              onOpenPendingReview={openPendingReview}
             />
           )}
 
@@ -838,6 +936,7 @@ function App() {
               onRefreshData={() => refreshAllData(true)}
               isRefreshing={isRefreshing}
               setEditingGasto={setEditingGasto}
+              onPushStatusChange={setPushActive}
             />
           )}
 
@@ -864,6 +963,8 @@ function App() {
                 logoutUser();
                 setIsAuthenticated(false);
               } : null}
+              pushActive={pushActive}
+              onOpenPushSettings={() => setCurrentTab('conexiones')}
             />
           )}
         </motion.div>
@@ -876,7 +977,10 @@ function App() {
           className={`mobile-nav-item ${currentTab === 'dashboard' ? 'active' : ''}`}
           onClick={() => setCurrentTab('dashboard')}
         >
-          <Wallet size={20} />
+          <span style={{ position: 'relative', display: 'inline-flex' }}>
+            <Wallet size={20} />
+            {pendingGastos.length > 0 && <span className="mobile-nav-dot" aria-hidden="true" />}
+          </span>
           <span>Gastos</span>
         </button>
 
@@ -1005,6 +1109,19 @@ function App() {
         onSave={handleSaveTravelConfig}
         onRefreshRates={refreshTravelRates}
         refreshingRates={refreshingRates}
+      />
+
+      <PendingReviewModal
+        isOpen={isPendingModalOpen}
+        onClose={() => {
+          setIsPendingModalOpen(false);
+          setInitialPendingGastoId(null);
+        }}
+        pendingGastos={pendingGastos}
+        initialGastoId={initialPendingGastoId}
+        categoriasConfig={categoriasConfig}
+        onItemResolved={handlePendingItemResolved}
+        onDeleteGasto={handleDelete}
       />
 
       {!isAuthenticated && (

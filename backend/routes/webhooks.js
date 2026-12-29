@@ -9,6 +9,7 @@ const {
   sendWhatsAppText,
   sendWhatsAppExpenseButtons
 } = require('../services/whatsappCloud.service');
+const { sendNewExpensePush } = require('../services/pushNotification.service');
 
 const router = express.Router();
 
@@ -607,11 +608,12 @@ router.post('/uala', async (req, res) => {
         });
       }
 
+      const pendienteRevision = !matchedRule;
       const gastoRes = await deps.pool.query(
-        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP))
+        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, origen, pendiente_revision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(($8::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), 'uala', $9)
          RETURNING *;`,
-        [targetUserId, chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal]
+        [targetUserId, chatId, montoNum, descripcion, categoria, subcategoria, metodo_pago, fechaVal, pendienteRevision]
       );
       const nuevoGasto = gastoRes.rows[0];
 
@@ -623,6 +625,9 @@ router.post('/uala', async (req, res) => {
       if (deps.onGastoCreated) {
         deps.onGastoCreated(targetUserId, nuevoGasto.categoria);
       }
+      sendNewExpensePush(deps.pool, targetUserId, nuevoGasto, 'Ualá').catch(err => {
+        console.warn('[WebPush] Error notificando Ualá:', err.message);
+      });
 
       if (bot && chatIds.length > 0) {
         const esTransferencia = Boolean(parsed.es_transferencia) || /\b(transferiste|transferencia)\b/i.test(rawText);
@@ -1310,9 +1315,10 @@ router.post('/arq', async (req, res) => {
       const chatId = chatIds[0] || 0;
       const bot = deps.getBot ? deps.getBot() : null;
 
+      const pendienteRevisionArq = !matchedRule;
       const gastoRes = await deps.pool.query(
-        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje, origen)
-         VALUES ($1, $2, $3, $4, $5, $6, 'Debito_Efectivo', COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $8, $9, $10, $11, 'arq')
+        `INSERT INTO gastos (user_id, chat_id, monto, descripcion, categoria, subcategoria, metodo_pago, fecha, moneda_origen, monto_origen, cotizacion_aplicada, billetera_viaje, origen, pendiente_revision)
+         VALUES ($1, $2, $3, $4, $5, $6, 'Debito_Efectivo', COALESCE(($7::timestamptz AT TIME ZONE 'UTC'), CURRENT_TIMESTAMP), $8, $9, $10, $11, 'arq', $12)
          RETURNING *;`,
         [
           targetUserId,
@@ -1325,7 +1331,8 @@ router.post('/arq', async (req, res) => {
           resolvedAmounts.monedaOrigen,
           resolvedAmounts.montoOrigen,
           resolvedAmounts.cotizacionAplicada,
-          resolvedAmounts.billeteraViaje
+          resolvedAmounts.billeteraViaje,
+          pendienteRevisionArq
         ]
       );
       const nuevoGasto = gastoRes.rows[0];
@@ -1337,6 +1344,11 @@ router.post('/arq', async (req, res) => {
       }
       if (deps.onGastoCreated) {
         deps.onGastoCreated(targetUserId, nuevoGasto.categoria);
+      }
+      if (!isBackfill) {
+        sendNewExpensePush(deps.pool, targetUserId, nuevoGasto, 'ARQ').catch(err => {
+          console.warn('[WebPush] Error notificando ARQ:', err.message);
+        });
       }
 
       if (bot && chatIds.length > 0) {
@@ -1721,7 +1733,7 @@ router.post('/whatsapp', async (req, res) => {
         if (gRes.rows.length > 0) {
           const updated = await categorizeGastoFromReply(userId, gRes.rows[0], bodyText);
           await deps.pool.query(
-            'UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3 WHERE id = $4 AND user_id = $5;',
+            'UPDATE gastos SET descripcion = $1, categoria = $2, subcategoria = $3, pendiente_revision = false WHERE id = $4 AND user_id = $5;',
             [updated.descripcion, updated.categoria, updated.subcategoria, targetGastoId, userId]
           );
           await sendWhatsAppText(

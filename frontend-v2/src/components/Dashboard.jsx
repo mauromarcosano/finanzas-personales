@@ -11,7 +11,8 @@ import {
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
-  Plus
+  Plus,
+  Sparkles
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import ReactCountUp from 'react-countup';
@@ -58,7 +59,9 @@ const Dashboard = ({
   categoryTotalsMap = {},
   categoriasConfig = [],
   onOpenBudgets,
-  onOpenTarjetas
+  onOpenTarjetas,
+  pendingGastos = [],
+  onOpenPendingReview
 }) => {
   const [hoveredSlice, setHoveredSlice] = React.useState(null);
   const [hoveredMonth, setHoveredMonth] = React.useState(null);
@@ -280,6 +283,37 @@ const Dashboard = ({
         )}
       </motion.div>
 
+      {/* Bandeja rápida de gastos automáticos por categorizar */}
+      {pendingGastos.length > 0 && (
+        <motion.button
+          type="button"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2 }}
+          className="pending-inbox-banner"
+          onClick={() => onOpenPendingReview && onOpenPendingReview(pendingGastos[0]?.id || null)}
+        >
+          <div className="pending-inbox-icon">
+            <Sparkles size={18} />
+          </div>
+          <div className="pending-inbox-content">
+            <div className="pending-inbox-title tabular-nums">
+              {pendingGastos.length === 1
+                ? '1 gasto nuevo para ordenar'
+                : `${pendingGastos.length} gastos nuevos para ordenar`}
+            </div>
+            <div className="pending-inbox-sub">
+              {pendingGastos[0]?.descripcion || 'Gasto automático'} · $
+              {parseFloat(pendingGastos[0]?.monto || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 })}
+              {pendingGastos.length > 1 ? ' y más' : ''}
+            </div>
+          </div>
+          <span className="pending-inbox-cta">
+            Ordenar <ChevronRight size={14} />
+          </span>
+        </motion.button>
+      )}
+
       {/* Últimos Movimientos */}
       <div className="glass-card list-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem', gap: '0.75rem', flexWrap: 'wrap' }}>
@@ -438,13 +472,18 @@ const Dashboard = ({
                   className={`ios-movement-row ios-movement-row-animated ${highlightedGastoId === g.id ? 'expense-row-highlighted' : ''}`}
                   style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
                   key={g.id}
-                  onClick={() => setEditingGasto(g)}
+                  onClick={() => (
+                    g.pendiente_revision && onOpenPendingReview
+                      ? onOpenPendingReview(g.id)
+                      : setEditingGasto(g)
+                  )}
                   role="button"
                   tabIndex={0}
                   onKeyDown={e => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setEditingGasto(g);
+                      if (g.pendiente_revision && onOpenPendingReview) onOpenPendingReview(g.id);
+                      else setEditingGasto(g);
                     }
                   }}
                 >
@@ -459,6 +498,9 @@ const Dashboard = ({
                         <span className="expense-flag-badge" title={`${foreignMeta.label}${g.billetera_viaje ? ` · ${g.billetera_viaje}` : ''}`}>
                           {foreignMeta.flag}
                         </span>
+                      )}
+                      {g.pendiente_revision && (
+                        <span className="pending-badge-chip">Por ordenar</span>
                       )}
                     </div>
                     <div className="ios-movement-sub">
