@@ -9,9 +9,16 @@ const FALLBACK_STATIC_RATES = {
   source: 'static_fallback',
   updatedAt: null,
   rates: {
-    BRL: { ARQ: 255, 'Mercado Pago': 255, Cocos: 255, Belo: 255, Lemon: 255, Fiwind: 255, Prex: 255, Efectivo: 255, Tarjeta: 320 },
-    USD: { ARQ: 1450, 'Mercado Pago': 1450, Cocos: 1450, Belo: 1450, Lemon: 1450, Fiwind: 1450, Prex: 1450, Efectivo: 1450, Tarjeta: 1810 },
-    EUR: { ARQ: 1575, 'Mercado Pago': 1575, Cocos: 1575, Belo: 1575, Lemon: 1575, Fiwind: 1575, Prex: 1575, Efectivo: 1575, Tarjeta: 1965 }
+    BRL: { ARQ: 308.59, 'Mercado Pago': 308.59, Cocos: 308.59, Belo: 308.59, Lemon: 308.59, Fiwind: 308.59, Prex: 308.59, Efectivo: 303.52, Tarjeta: 379.67 },
+    USD: { ARQ: 1748.74, 'Mercado Pago': 1748.74, Cocos: 1748.74, Belo: 1748.74, Lemon: 1748.74, Fiwind: 1748.74, Prex: 1748.74, Efectivo: 1720, Tarjeta: 2151.5 },
+    EUR: { ARQ: 1867.44, 'Mercado Pago': 1867.44, Cocos: 1867.44, Belo: 1867.44, Lemon: 1867.44, Fiwind: 1867.44, Prex: 1867.44, Efectivo: 1836.75, Tarjeta: 2297.54 }
+  },
+  meta: {
+    dolarCripto: 1748.74,
+    dolarTarjeta: 2151.5,
+    dolarBlue: 1720,
+    usdToBrl: 5.6668,
+    usdToEur: 0.9364
   }
 };
 

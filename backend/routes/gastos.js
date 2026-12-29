@@ -4,6 +4,7 @@ const pool = require('../db');
 const { appendGastoToSheets } = require('../googleSheets');
 const { addMonthsToYmd, normalizeFechaForDb } = require('../utils/date.utils');
 const { extractRulePattern } = require('../services/rules.service');
+const { repairBrokenArqGastos } = require('./webhooks');
 
 let onGastoCreatedFn = null;
 router.setOnGastoCreated = (fn) => {
@@ -343,6 +344,20 @@ router.get('/stats/monthly', async (req, res) => {
   } catch (err) {
     console.error('Error obteniendo estadísticas mensuales:', err);
     res.status(500).json({ error: 'Error al obtener estadísticas mensuales' });
+  }
+});
+
+// POST /api/gastos/repair-arq -> Reparación admin idempotente de gastos ARQ mal convertidos
+router.post('/repair-arq', async (req, res) => {
+  if (req.userRole !== 'admin') {
+    return res.status(403).json({ error: 'Solo administradores pueden ejecutar la reparación ARQ' });
+  }
+  try {
+    const summary = await repairBrokenArqGastos(pool);
+    res.json({ success: true, ...summary });
+  } catch (err) {
+    console.error('Error reparando gastos ARQ:', err);
+    res.status(500).json({ error: 'Error al reparar gastos ARQ' });
   }
 });
 

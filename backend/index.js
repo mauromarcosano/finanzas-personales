@@ -423,8 +423,23 @@ const initDB = async () => {
     `);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);');
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS arq_conversions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        ars_amount NUMERIC(14, 2) NOT NULL,
+        usd_amount NUMERIC(14, 2) NOT NULL,
+        event_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_arq_conv_user_time ON arq_conversions(user_id, event_at DESC);');
+
     dbReady = true;
     await refreshRemindersCache().catch(() => {});
+    if (typeof repairBrokenArqGastos === 'function') {
+      repairBrokenArqGastos(pool).catch(err => console.warn('[ARQ Repair] Background error:', err.message));
+    }
     console.log('✅ Base de datos inicializada: esquema multi-usuario listo.');
   } catch (error) {
     dbReady = false;
@@ -466,7 +481,7 @@ const categoriasRouter = require('./routes/categorias');
 const tarjetasRouter = require('./routes/tarjetas');
 const { router: recordatorioRouter, setSendTestNotification, setTriggerReminder, setOnReminderConfigChanged } = require('./routes/recordatorio');
 const { router: authRouter, JWT_SECRET, setOnUsersChanged } = require('./routes/auth');
-const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory } = require('./routes/webhooks');
+const { router: webhooksRouter, setUalaDependencies, classifyExpenseCategory, repairBrokenArqGastos } = require('./routes/webhooks');
 const { router: presupuestosRouter, checkAndNotifyBudgets } = require('./routes/presupuestos');
 const pushRouter = require('./routes/push');
 const cotizacionesRouter = require('./routes/cotizaciones');
@@ -720,6 +735,40 @@ OUTPUT ESPERADO: JSON puro sin markdown, sin \`\`\`, con formato:
     }
   ]
 }`;
+
+  return genAI.getGenerativeModel({
+    model: modelName,
+    systemInstruction,
+    generationConfig: {
+      responseMimeType: 'application/json'
+    }
+  });
+};
+
+// Modelo Gemini dedicado para correos ARQ (evita el esquema Telegram { gastos: [] } sin moneda_origen)
+const getArqGeminiModel = async (modelName = 'gemini-2.5-flash', userId = 1) => {
+  let configCats = [];
+  try {
+    const res = await pool.query('SELECT config FROM categorias_config WHERE user_id = $1 LIMIT 1;', [userId]);
+    if (res.rows.length > 0) {
+      configCats = res.rows[0].config;
+    } else {
+      configCats = DEFAULT_CATEGORIES;
+    }
+  } catch (e) {
+    configCats = DEFAULT_CATEGORIES;
+  }
+
+  const categoriesContext = configCats.map(c => {
+    const subs = (c.subcategorias || []).map(s => s.id).join(', ');
+    return `- ${c.id}: [${subs || 'Otros'}]`;
+  }).join('\n');
+
+  const systemInstruction = `Sos un extractor financiero experto en correos automáticos de ARQ (antes DolarApp, Argentina).
+Tu trabajo es analizar UN correo en español o inglés y devolver un único objeto JSON plano (NUNCA un array "gastos").
+Elegí "categoria" y "subcategoria" estrictamente de esta lista:
+${categoriesContext}
+Devolvé únicamente JSON válido sin markdown.`;
 
   return genAI.getGenerativeModel({
     model: modelName,
@@ -2419,6 +2468,7 @@ gastosRouter.setOnGastoCreated(triggerBudgetCheck);
 setUalaDependencies({
   pool,
   getGeminiModel,
+  getArqGeminiModel,
   modelCandidates: MODEL_CANDIDATES,
   getCategoryEmoji,
   appendGastoToSheets,

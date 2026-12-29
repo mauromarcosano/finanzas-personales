@@ -732,10 +732,13 @@ const ARQ_CURRENCY_META = {
 };
 
 const ARQ_STATIC_FALLBACK_RATES = {
-  BRL: 255,
-  USD: 1450,
-  EUR: 1575
+  BRL: 308.59,
+  USD: 1748.74,
+  EUR: 1867.44
 };
+const ARQ_DEFAULT_USD_TO_BRL = 5.6668;
+const ARQ_NUM_TOKEN_SRC = '\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?';
+const ARQ_BRL_CONTEXT_REGEX = /\b(pix|brasil|brazil|ltda|mercadinho|variedades|uber do brasil|reales|reais|arq)\b/i;
 
 const normalizeArqCurrency = (cur) => {
   const s = String(cur || '').trim().toUpperCase();
@@ -745,20 +748,31 @@ const normalizeArqCurrency = (cur) => {
   return 'ARS';
 };
 
-// Rolling 30-min cache of ARS -> USDs conversion emails per user for exact ARS cost matching
+// Rolling 45-min cache of ARS -> USDs conversion emails per user for exact ARS cost matching
 const recentArqConversions = new Map();
-const ARQ_CONVERSION_TTL_MS = 30 * 60 * 1000;
+const ARQ_CONVERSION_TTL_MS = 45 * 60 * 1000;
 
-const recordArqConversion = (userId, { arsAmount, usdAmount, atMs = Date.now() }) => {
+const recordArqConversion = (userId, { arsAmount, usdAmount, atMs = Date.now() }, poolOverride = undefined) => {
   const ars = Number(arsAmount);
   const usd = Number(usdAmount);
   if (!Number.isFinite(ars) || ars <= 0 || !Number.isFinite(usd) || usd <= 0) return;
 
   const key = String(userId || 1);
   const now = Date.now();
-  const list = (recentArqConversions.get(key) || []).filter(c => now - c.atMs <= ARQ_CONVERSION_TTL_MS);
-  list.push({ arsAmount: round2(ars), usdAmount: round2(usd), atMs });
-  recentArqConversions.set(key, list.slice(-40));
+  const safeAtMs = Number.isFinite(atMs) && atMs > 0 ? atMs : now;
+  const list = (recentArqConversions.get(key) || []).filter(c => now - c.atMs <= ARQ_CONVERSION_TTL_MS || Math.abs(safeAtMs - c.atMs) <= ARQ_CONVERSION_TTL_MS);
+  list.push({ arsAmount: round2(ars), usdAmount: round2(usd), atMs: safeAtMs });
+  recentArqConversions.set(key, list.slice(-120));
+
+  const targetPool = poolOverride !== undefined ? poolOverride : deps.pool;
+  if (targetPool && typeof targetPool.query === 'function') {
+    const eventIso = new Date(safeAtMs).toISOString();
+    targetPool.query(
+      `INSERT INTO arq_conversions (user_id, ars_amount, usd_amount, event_at)
+       VALUES ($1, $2, $3, $4::timestamptz);`,
+      [Number(userId) || 1, round2(ars), round2(usd), eventIso]
+    ).catch(() => {});
+  }
 };
 
 const findMatchingArqConversion = (userId, usdAmount, refMs = Date.now()) => {
@@ -771,12 +785,46 @@ const findMatchingArqConversion = (userId, usdAmount, refMs = Date.now()) => {
   for (const c of list) {
     const timeDiff = Math.abs(c.atMs - refMs);
     if (timeDiff > ARQ_CONVERSION_TTL_MS) continue;
-    if (Math.abs(c.usdAmount - usd) <= 0.03 && timeDiff < bestTimeDiff) {
+    if (Math.abs(c.usdAmount - usd) <= 0.05 && timeDiff < bestTimeDiff) {
       best = c;
       bestTimeDiff = timeDiff;
     }
   }
   return best;
+};
+
+const findMatchingArqConversionDb = async (userId, usdAmount, refMs = Date.now(), poolOverride = undefined) => {
+  const memMatch = findMatchingArqConversion(userId, usdAmount, refMs);
+  if (memMatch) return memMatch;
+
+  const targetPool = poolOverride !== undefined ? poolOverride : deps.pool;
+  const usd = Number(usdAmount);
+  if (!targetPool || typeof targetPool.query !== 'function' || !Number.isFinite(usd) || usd <= 0) {
+    return null;
+  }
+
+  try {
+    const refIso = new Date(Number.isFinite(refMs) && refMs > 0 ? refMs : Date.now()).toISOString();
+    const res = await targetPool.query(
+      `SELECT ars_amount, usd_amount, event_at
+       FROM arq_conversions
+       WHERE user_id = $1
+         AND ABS(usd_amount - $2) <= 0.05
+         AND event_at BETWEEN ($3::timestamptz - INTERVAL '45 minutes')
+                          AND ($3::timestamptz + INTERVAL '45 minutes')
+       ORDER BY ABS(EXTRACT(EPOCH FROM (event_at - $3::timestamptz))) ASC
+       LIMIT 1;`,
+      [Number(userId) || 1, round2(usd), refIso]
+    );
+    if (res.rows && res.rows.length > 0) {
+      return {
+        arsAmount: round2(parseFloat(res.rows[0].ars_amount)),
+        usdAmount: round2(parseFloat(res.rows[0].usd_amount)),
+        atMs: new Date(res.rows[0].event_at).getTime()
+      };
+    }
+  } catch (_) {}
+  return null;
 };
 
 /**
@@ -788,19 +836,19 @@ const extractArqConversionPair = (text) => {
     return null;
   }
   const arsMatch =
-    extractAmountWithPattern(s, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*ARS\b/i) ||
-    extractAmountWithPattern(s, /(?:ARS|AR\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
+    extractAmountWithPattern(s, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*ARS\\b`, 'i')) ||
+    extractAmountWithPattern(s, new RegExp(`(?:ARS|AR\\$)\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i'));
 
   const usdMatch =
-    extractAmountWithPattern(s, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*USD[cs]?\b/i) ||
-    extractAmountWithPattern(s, /(?:USD[cs]?|US\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
+    extractAmountWithPattern(s, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*USD[cs]?\\b`, 'i')) ||
+    extractAmountWithPattern(s, new RegExp(`(?:USD[cs]?|US\\$)\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i'));
 
   if (!arsMatch || !usdMatch) return null;
   return { arsAmount: round2(arsMatch), usdAmount: round2(usdMatch) };
 };
 
 /**
- * Filters out non-expense ARQ (ex-DolarApp) emails (deposits, incoming transfers, From refunds, ARS->USDs swaps, declines, OTPs, promos).
+ * Filters out non-expense ARQ (ex-DolarApp) emails (deposits, incoming transfers, From/De refunds, ARS->USDs swaps, declines, OTPs, promos).
  */
 const shouldIgnoreArqText = (text) => {
   const raw = String(text || '');
@@ -813,21 +861,21 @@ const shouldIgnoreArqText = (text) => {
     return { ignore: true, reason: 'Texto vacío' };
   }
 
-  const head = normalized.slice(0, 600);
+  const head = normalized.slice(0, 700);
 
   // Explicit ARQ internal currency conversion (e.g. "ARS → USDs - 58,075.79 ARS + 33.18 USDs")
   if (/(ars\s*(?:→|->|a|to)\s*usd[cs]?|usd[cs]?\s*(?:→|->|a|to)\s*ars)/i.test(head)) {
     return { ignore: true, isConversion: true, reason: 'Conversión interna ARS ↔ USDs' };
   }
 
-  const incomingRegex = /\b(recibiste|te transfirieron|transferencia recibida|deposito recibido|deposit received|you received|money received|ingreso de dinero|acreditacion|acreditamos|cargaste|agregaste saldo|fondeo|reintegro|reembolso|estorno|reversion|devolucion|refund|cashback|rendimiento|rendimientos)\b/;
+  const incomingRegex = /\b(recibiste|te transfirieron|transferencia recibida|deposito recibido|deposit received|you received|money received|ingreso de dinero|acreditacion|acreditamos|cargaste|agregaste saldo|fondeo|reintegro|reembolso|estorno|reversion|devolucion|refund|credit|cashback|rendimiento|rendimientos)\b/;
   if (incomingRegex.test(head)) {
     return { ignore: true, reason: 'Ingreso, depósito, acreditación o devolución' };
   }
 
-  // Incoming/refund ARQ format: "From UBER DO BRASIL ... + 2.29 USDs"
-  if (/(?:^|\s|—)from\s+[a-z0-9]/i.test(head) && (/\+\s*\d/.test(head) || /\b(refund|reembolso|estorno|reversion|devolucion)\b/.test(head))) {
-    return { ignore: true, reason: 'Reembolso o ingreso recibido (From)' };
+  // Incoming/refund ARQ format in EN or ES: "From UBER DO BRASIL ... + 2.29 USDs" / "De Mauro Marcosano + 600.000 ARS"
+  if (/(?:^|\s|—)(?:from|de)\s+[a-z0-9]/i.test(head) && (/\+\s*\d/.test(head) || /\b(refund|reembolso|estorno|reversion|devolucion|credit|deposito|recibiste|te transfirieron)\b/.test(head))) {
+    return { ignore: true, reason: 'Reembolso o ingreso recibido (From / De)' };
   }
 
   const declinedRegex = /\b(rechazada|rechazado|declined|failed|fallido|sin saldo|fondos insuficientes|cancelada|anulada|reversada|no se pudo procesar|no pudimos procesar)\b/;
@@ -859,53 +907,104 @@ const extractAmountWithPattern = (text, regex) => {
 };
 
 /**
- * Deterministic multi-currency fallback parser for ARQ (ex-DolarApp) emails when Gemini is unavailable.
+ * Deterministic multi-currency amount extractor for ARQ (ex-DolarApp) emails in ES or EN.
+ * Strictly prioritizes BRL > USD > EUR > ARS and safely disambiguates bare `$` amounts.
  */
-const fallbackArqParse = (rawText, explicitAmount, explicitMerchant) => {
+const extractArqAmountsDeterministic = (rawText, { preferBrl = false } = {}) => {
   const text = String(rawText || '');
-  let moneda_origen = 'ARS';
-  let monto_origen = null;
-  let monto_ars = null;
-  let monto_usd = null;
 
   const brlAmount =
-    extractAmountWithPattern(text, /R\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i) ||
-    extractAmountWithPattern(text, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*BRL\b/i);
+    extractAmountWithPattern(text, new RegExp(`R\\$\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`\\bBRL\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*BRL\\b`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*(?:reales|reais)\\b`, 'i'));
 
-  const usdAmount =
-    extractAmountWithPattern(text, /(?:USD[cs]?|US\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i) ||
-    extractAmountWithPattern(text, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*USD[cs]?\b/i);
+  let usdAmount =
+    extractAmountWithPattern(text, new RegExp(`(?:US\\$|U\\$S|\\bUSD[cs]?)\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`\\$\\s*(${ARQ_NUM_TOKEN_SRC})\\s*USD[cs]?\\b`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*(?:USD[cs]?|d[oó]lares|usdc)\\b`, 'i'));
 
   const eurAmount =
-    extractAmountWithPattern(text, /(?:€|EURc?)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i) ||
-    extractAmountWithPattern(text, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*EURc?\b/i);
+    extractAmountWithPattern(text, new RegExp(`(?:€|\\bEURc?)\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*EURc?\\b`, 'i'));
 
-  const arsAmount =
-    extractAmountWithPattern(text, /(?:ARS|AR\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i) ||
-    extractAmountWithPattern(text, /(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*ARS\b/i) ||
-    extractAmountWithPattern(text, /(?:^|[^A-Za-z])(?:\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
+  let arsAmount =
+    extractAmountWithPattern(text, new RegExp(`(?:\\bARS|AR\\$)\\s*(${ARQ_NUM_TOKEN_SRC})`, 'i')) ||
+    extractAmountWithPattern(text, new RegExp(`(${ARQ_NUM_TOKEN_SRC})\\s*(?:ARS|pesos)\\b`, 'i'));
 
-  if (usdAmount) {
-    monto_usd = usdAmount;
+  if (!arsAmount) {
+    const bareMatch = text.match(new RegExp(`(?:^|[^A-Za-z$])\\$\\s*(${ARQ_NUM_TOKEN_SRC})(?!\\s*(?:USD[cs]?|BRL|EURc?)\\b)`, 'i'));
+    if (bareMatch) {
+      const bareVal = normalizeNumberToken(bareMatch[1]);
+      const matchesForeign =
+        (usdAmount && Math.abs(bareVal - usdAmount) < 0.02) ||
+        (brlAmount && Math.abs(bareVal - brlAmount) < 0.02) ||
+        (eurAmount && Math.abs(bareVal - eurAmount) < 0.02);
+
+      if (bareVal && bareVal > 0 && !matchesForeign) {
+        if (!brlAmount && !usdAmount && !eurAmount) {
+          const looksLikeUsdInArq =
+            bareVal < 500 && (
+              /\$\s*\d+[.,]\d{2}\b/.test(text) ||
+              preferBrl ||
+              ARQ_BRL_CONTEXT_REGEX.test(text) ||
+              /\b(dolarapp|usd|digital)\b/i.test(text)
+            );
+          if (looksLikeUsdInArq) {
+            usdAmount = bareVal;
+          } else {
+            arsAmount = bareVal;
+          }
+        } else if (!usdAmount && !brlAmount && bareVal >= 1000) {
+          arsAmount = bareVal;
+        } else if (bareVal >= 1000 && bareVal > (usdAmount || 0) * 100) {
+          arsAmount = bareVal;
+        }
+      }
+    }
   }
+
+  let moneda_origen = null;
+  let monto_origen = null;
+  let monto_ars = arsAmount || null;
+  const monto_usd = usdAmount || null;
 
   if (brlAmount) {
     moneda_origen = 'BRL';
     monto_origen = brlAmount;
-    if (arsAmount) monto_ars = arsAmount;
   } else if (usdAmount) {
     moneda_origen = 'USD';
     monto_origen = usdAmount;
-    if (arsAmount) monto_ars = arsAmount;
   } else if (eurAmount) {
     moneda_origen = 'EUR';
     monto_origen = eurAmount;
-    if (arsAmount) monto_ars = arsAmount;
   } else if (arsAmount) {
     moneda_origen = 'ARS';
     monto_origen = arsAmount;
     monto_ars = arsAmount;
-  } else if (explicitAmount !== undefined && explicitAmount !== null && explicitAmount !== '') {
+  }
+
+  return {
+    moneda_origen,
+    monto_origen,
+    monto_ars,
+    monto_usd,
+    brlAmount: brlAmount || null,
+    usdAmount: usdAmount || null,
+    eurAmount: eurAmount || null,
+    arsAmount: arsAmount || null
+  };
+};
+
+/**
+ * Deterministic multi-currency fallback parser for ARQ (ex-DolarApp) emails when Gemini is unavailable.
+ */
+const fallbackArqParse = (rawText, explicitAmount, explicitMerchant, options = {}) => {
+  const text = String(rawText || '');
+  const det = extractArqAmountsDeterministic(text, options);
+  let { moneda_origen, monto_origen, monto_ars, monto_usd } = det;
+
+  if (!monto_origen && explicitAmount !== undefined && explicitAmount !== null && explicitAmount !== '') {
     const parsedExp = parseArgentineAmount(explicitAmount);
     if (parsedExp) {
       moneda_origen = 'ARS';
@@ -916,12 +1015,12 @@ const fallbackArqParse = (rawText, explicitAmount, explicitMerchant) => {
 
   if (!monto_origen || monto_origen <= 0) return null;
 
-  const es_transferencia = /\b(transferencia|transferiste|enviaste|pix|you sent|transfer sent|destinatario)\b/i.test(text) || /^to\s+/i.test(text);
+  const es_transferencia = /\b(transferencia|transferiste|enviaste|pix|you sent|transfer sent|destinatario)\b/i.test(text) || /^(?:to|a)\s+/i.test(text.trim());
 
   let descripcion = cleanMerchantDescription(explicitMerchant);
   if (!descripcion && text) {
     const labeledMatch = text.match(
-      /\b(?:destinatario|comercio|recipient|beneficiario|para|to)\s*:?\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en|at|usando|desde|via|cbu|cvu|alias|pix|cuit|cuil|id\.?\s*op|fecha|date|monto|amount|motivo|referencia|saludos|r\$|usd|\$|-\s*\d)|[.,;\n]|$)/i
+      /\b(?:destinatario|comercio|recipient|beneficiario|para|to|a)\s*:?\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|en|at|usando|desde|via|cbu|cvu|alias|pix|cuit|cuil|id\.?\s*op|fecha|date|monto|amount|motivo|referencia|saludos|r\$|usd|\$|-\s*\d)|[.,;\n]|$)/i
     );
     const prepMatch = labeledMatch || text.match(
       /\b(?:en|at)\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&.\-\s]{2,50}?)(?:\s+(?:con|por|el|usando|desde|via|cbu|cvu|alias|pix|cuit|cuil|fecha|date|monto|amount|r\$|usd|\$|-\s*\d)|[.,;\n]|$)/i
@@ -946,7 +1045,7 @@ const fallbackArqParse = (rawText, explicitAmount, explicitMerchant) => {
   return {
     es_gasto: true,
     es_transferencia,
-    moneda_origen,
+    moneda_origen: moneda_origen || 'ARS',
     monto_origen,
     monto_ars,
     monto_usd,
@@ -958,10 +1057,20 @@ const fallbackArqParse = (rawText, explicitAmount, explicitMerchant) => {
 };
 
 /**
- * Resolves final ARS amount and travel metadata for an ARQ payment using explicit email ARS amount,
- * recently cached ARS -> USDs conversion, or live ARQ quotes.
+ * Resolves final ARS amount and travel metadata for an ARQ payment.
+ * ALWAYS stores `montoArs` in ARS. For USD expenses in BRL travel context, converts to ARS
+ * and sets `monedaOrigen: 'BRL'` with the BRL equivalent so the app shows ARS big & R$ small.
  */
-const resolveArqAmounts = async ({ userId = 1, monedaOrigen = 'ARS', montoOrigen, montoArs, montoUsd = null, fechaMs = Date.now() }) => {
+const resolveArqAmounts = async ({
+  userId = 1,
+  monedaOrigen = 'ARS',
+  montoOrigen,
+  montoArs,
+  montoUsd = null,
+  fechaMs = Date.now(),
+  preferBrlForUsd = false,
+  pool = undefined
+}) => {
   const cur = normalizeArqCurrency(monedaOrigen);
   const origNum = Number(montoOrigen) || 0;
   let arsNum = Number(montoArs) || 0;
@@ -988,48 +1097,87 @@ const resolveArqAmounts = async ({ userId = 1, monedaOrigen = 'ARS', montoOrigen
     };
   }
 
-  // Match exact ARS debit from a recent internal "ARS -> USDs" conversion email
+  // Match exact ARS debit from a recent internal "ARS -> USDs" conversion email (memory + DB)
   if (arsNum <= 0 && usdHint > 0) {
-    const cachedConv = findMatchingArqConversion(userId, usdHint, fechaMs);
+    const cachedConv = await findMatchingArqConversionDb(userId, usdHint, fechaMs, pool);
     if (cachedConv) {
       arsNum = cachedConv.arsAmount;
     }
   }
 
-  if (arsNum > 0 && origNum > 0) {
-    return {
-      montoArs: round2(arsNum),
-      monedaOrigen: cur,
-      montoOrigen: round2(origNum),
-      cotizacionAplicada: round4(arsNum / origNum),
-      billeteraViaje: 'ARQ'
-    };
-  }
-
-  let rate = ARQ_STATIC_FALLBACK_RATES[cur] || 1;
-  if (deps.getCachedTravelRatesPayload && deps.resolveTravelRate) {
+  let payload = null;
+  if (deps.getCachedTravelRatesPayload) {
     try {
-      const payload = await deps.getCachedTravelRatesPayload(false);
-      const resolved = Number(deps.resolveTravelRate(payload, cur, 'ARQ'));
-      if (Number.isFinite(resolved) && resolved > 0) {
-        rate = resolved;
-      }
+      payload = await deps.getCachedTravelRatesPayload(false);
     } catch (err) {
       console.warn('[ARQ Webhook] Error obteniendo cotización en vivo, usando fallback:', err.message);
     }
   }
 
+  const getRate = (targetCur) => {
+    if (payload && deps.resolveTravelRate) {
+      const resolved = Number(deps.resolveTravelRate(payload, targetCur, 'ARQ'));
+      if (Number.isFinite(resolved) && resolved > 0) return resolved;
+    }
+    return ARQ_STATIC_FALLBACK_RATES[targetCur] || 1;
+  };
+
+  const brlRate = getRate('BRL');
+  const usdRate = getRate('USD');
+  const eurRate = getRate('EUR');
+  const usdToBrl = (Number(payload?.meta?.usdToBrl) > 0)
+    ? Number(payload.meta.usdToBrl)
+    : (brlRate > 0 ? usdRate / brlRate : ARQ_DEFAULT_USD_TO_BRL);
+
+  if (cur === 'BRL') {
+    const finalArs = round2(arsNum > 0 ? arsNum : origNum * brlRate);
+    return {
+      montoArs: finalArs,
+      monedaOrigen: 'BRL',
+      montoOrigen: round2(origNum),
+      cotizacionAplicada: round4(finalArs / origNum),
+      billeteraViaje: 'ARQ'
+    };
+  }
+
+  if (cur === 'USD') {
+    const finalArs = round2(arsNum > 0 ? arsNum : origNum * usdRate);
+    if (preferBrlForUsd) {
+      const brlEquiv = round2(origNum * usdToBrl) || round2(finalArs / brlRate);
+      if (brlEquiv > 0) {
+        return {
+          montoArs: finalArs,
+          monedaOrigen: 'BRL',
+          montoOrigen: brlEquiv,
+          cotizacionAplicada: round4(finalArs / brlEquiv),
+          billeteraViaje: 'ARQ'
+        };
+      }
+    }
+    // User explicitly prefers ARS over USD as the displayed currency
+    return {
+      montoArs: finalArs,
+      monedaOrigen: 'ARS',
+      montoOrigen: null,
+      cotizacionAplicada: null,
+      billeteraViaje: null
+    };
+  }
+
+  // EUR
+  const finalArs = round2(arsNum > 0 ? arsNum : origNum * eurRate);
   return {
-    montoArs: round2(origNum * rate),
-    monedaOrigen: cur,
+    montoArs: finalArs,
+    monedaOrigen: 'EUR',
     montoOrigen: round2(origNum),
-    cotizacionAplicada: round4(rate),
+    cotizacionAplicada: round4(finalArs / origNum),
     billeteraViaje: 'ARQ'
   };
 };
 
 const parseArqWithGemini = async (rawText, userId = 1) => {
-  if (!deps.getGeminiModel) return null;
+  const modelFactory = deps.getArqGeminiModel || deps.getGeminiModel;
+  if (!modelFactory) return null;
   const candidates = deps.modelCandidates || ['gemini-2.5-flash', 'gemini-flash-latest'];
 
   const prompt = `Analizá este correo automático de ARQ (antes DolarApp, Argentina) en español o inglés y respondé ÚNICAMENTE con un JSON válido (sin markdown ni \`\`\`):
@@ -1038,35 +1186,37 @@ Texto recibido: "${rawText.slice(0, 1800)}"
 REGLAS CRÍTICAS DEL FORMATO REAL DE ARQ:
 1. "es_gasto":
    - FALSE si es una conversión interna ("ARS → USDs", "ARS -> USDs", "USDs → ARS", swap ARS<->USDc/USDs).
-   - FALSE si es un reembolso o ingreso ("From UBER DO BRASIL ... + 2.29 USDs", "Recibiste", "Deposit received", "refund").
+   - FALSE si es un reembolso o ingreso ("From UBER DO BRASIL ... + 2.29 USDs", "De Mauro Marcosano + 600.000 ARS", "Recibiste", "Deposit received", "refund").
    - FALSE si es pago rechazado, OTP/seguridad o promoción.
-   - TRUE para toda transferencia saliente ("To <Persona> - 50,000 ARS"), pago PIX o compra saliente ("To WELLINGTON DE LIMA LTDA - 33.18 USDs / - 186.86 BRL").
-2. Si el correo muestra AMBOS montos en "USDs" y "BRL" (ej: "- 33.18 USDs / - 186.86 BRL"):
+   - TRUE para toda transferencia saliente, pago PIX o compra saliente.
+2. Si el correo muestra AMBOS montos en "USDs" y "BRL" (ej: "- 174,91 USDs / - 990 BRL"):
    - "moneda_origen": "BRL"
-   - "monto_origen": 186.86 (siempre el importe en reales BRL)
-   - "monto_usd": 33.18 (el importe en USDs debitado)
-3. Para el resto: "moneda_origen" ("ARS", "BRL", "USD" o "EUR", normalizando USDs/USDc/US$ -> "USD"), "monto_origen" en esa moneda, y "monto_usd" en USD si aparece (si no, null).
-4. "monto_ars": número float positivo en ARS SOLO si el correo informa explícitamente el importe debitado en ARS; si no, null (atención: en inglés "50,000 ARS" es 50000, NO 50).
+   - "monto_origen": 990
+   - "monto_usd": 174.91
+3. Si el correo muestra "USDs", "USDc" o "$" con decimales tipo "$174.91" en contexto ARQ:
+   - "moneda_origen": "USD"
+   - "monto_origen": 174.91
+   - "monto_usd": 174.91
+4. "monto_ars": número float positivo en ARS SOLO si el correo informa explícitamente "ARS" o "pesos"; si no, null.
 5. "descripcion": nombre limpio del destinatario, comercio o concepto (2 a 5 palabras, primera letra en mayúscula).
 6. "categoria" y "subcategoria": elegidas estrictamente de tus categorías disponibles.
-7. "es_transferencia": true si es transferencia o PIX enviado a una persona/cuenta, false si es compra en comercio.
+7. "es_transferencia": true si es transferencia o PIX enviado, false si es compra en comercio.
 8. "fecha": "YYYY-MM-DD" si el correo muestra una fecha explícita de la operación, o null.
 
 Formato exacto:
-{"es_gasto":true,"es_transferencia":true,"moneda_origen":"BRL","monto_origen":186.86,"monto_usd":33.18,"monto_ars":null,"descripcion":"Wellington de Lima Ltda","categoria":"Ocio_y_Relaciones","subcategoria":"Salidas_Varias","fecha":null}`;
+{"es_gasto":true,"es_transferencia":true,"moneda_origen":"BRL","monto_origen":990,"monto_usd":174.91,"monto_ars":null,"descripcion":"Ezequiel Agencia E Turismo","categoria":"Ocio_y_Relaciones","subcategoria":"Salidas_Varias","fecha":null}`;
 
   for (const modelName of candidates) {
     try {
-      const model = await deps.getGeminiModel(modelName, userId);
+      const model = await modelFactory(modelName, userId);
       const result = await model.generateContent(prompt);
       let jsonText = result.response.text();
       jsonText = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(jsonText);
-      if (parsed && typeof parsed === 'object') {
-        if (Array.isArray(parsed.gastos) && parsed.gastos.length > 0) {
-          return { es_gasto: true, ...parsed.gastos[0] };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed.gastos)) {
+        if (parsed.es_gasto === false || typeof parsed.descripcion === 'string') {
+          return parsed;
         }
-        return parsed;
       }
     } catch (err) {
       console.warn(`[ARQ Webhook] Modelo ${modelName} falló:`, err.message);
@@ -1193,13 +1343,20 @@ router.post('/arq', async (req, res) => {
       return res.status(200).json({ ignored: true, reason: filterCheck.reason });
     }
 
+    const userTravelCurrency = String(webhookUser?.travel_config?.currency || '').toUpperCase();
+    const preferBrlForUsd =
+      userTravelCurrency === 'BRL' ||
+      ARQ_BRL_CONTEXT_REGEX.test(`${rawText} ${merchant || ''}`);
+
+    const detAmounts = extractArqAmountsDeterministic(rawText, { preferBrl: preferBrlForUsd });
+
     let parsed = await parseArqWithGemini(rawText, targetUserId);
     if (parsed && parsed.es_gasto === false) {
       return res.status(200).json({ ignored: true, reason: 'Clasificado como no-gasto por IA' });
     }
 
     if (!parsed) {
-      parsed = fallbackArqParse(rawText, amount, merchant);
+      parsed = fallbackArqParse(rawText, amount, merchant, { preferBrl: preferBrlForUsd });
     } else if (merchant && (!parsed.descripcion || /^(consumo|transferencia)\s+arq$/i.test(parsed.descripcion))) {
       parsed.descripcion = cleanMerchantDescription(merchant) || parsed.descripcion;
     }
@@ -1208,13 +1365,16 @@ router.post('/arq', async (req, res) => {
       return res.status(200).json({ ignored: true, reason: 'No se detectó un monto de gasto válido' });
     }
 
-    const rawOrigAmount = parseArgentineAmount(parsed.monto_origen ?? parsed.monto ?? amount);
-    const rawArsAmount = parsed.monto_ars !== undefined && parsed.monto_ars !== null
-      ? parseArgentineAmount(parsed.monto_ars)
-      : null;
-    const rawUsdHint = parsed.monto_usd !== undefined && parsed.monto_usd !== null
-      ? parseArgentineAmount(parsed.monto_usd)
-      : null;
+    // Strict precedence: deterministic currency/amount extraction ALWAYS beats Gemini
+    const resolvedMoneda = detAmounts.moneda_origen || parsed.moneda_origen || 'ARS';
+    const rawOrigAmount = detAmounts.monto_origen ?? parseArgentineAmount(parsed.monto_origen ?? parsed.monto ?? amount);
+    const rawArsAmount = detAmounts.monto_ars !== null
+      ? detAmounts.monto_ars
+      : (parsed.monto_ars !== undefined && parsed.monto_ars !== null ? parseArgentineAmount(parsed.monto_ars) : null);
+    const rawUsdHint = detAmounts.monto_usd !== null
+      ? detAmounts.monto_usd
+      : (parsed.monto_usd !== undefined && parsed.monto_usd !== null ? parseArgentineAmount(parsed.monto_usd) : null);
+
     if ((!rawOrigAmount || rawOrigAmount <= 0) && (!rawArsAmount || rawArsAmount <= 0)) {
       return res.status(200).json({ ignored: true, reason: 'No se detectó un monto de gasto válido' });
     }
@@ -1227,11 +1387,13 @@ router.post('/arq', async (req, res) => {
 
     const resolvedAmounts = await resolveArqAmounts({
       userId: targetUserId,
-      monedaOrigen: parsed.moneda_origen || 'ARS',
+      monedaOrigen: resolvedMoneda,
       montoOrigen: rawOrigAmount,
       montoArs: rawArsAmount,
       montoUsd: rawUsdHint,
-      fechaMs
+      fechaMs,
+      preferBrlForUsd,
+      pool: deps.pool
     });
 
     if (!resolvedAmounts.montoArs || resolvedAmounts.montoArs <= 0) {
@@ -1777,6 +1939,162 @@ router.post('/whatsapp', async (req, res) => {
   }
 });
 
+/**
+ * Idempotently repairs broken ARQ expenses stored as raw USD in `monto` (or with `moneda_origen = 'USD'`)
+ * and removes ARQ income/refund/conversion records that should have been ignored.
+ */
+const repairBrokenArqGastos = async (pool) => {
+  if (!pool || typeof pool.query !== 'function') {
+    return { checked: 0, repaired: 0, deleted: 0, details: [] };
+  }
+
+  const summary = { checked: 0, repaired: 0, deleted: 0, details: [] };
+
+  try {
+    // Seed conversion cache from historical ARQ webhook events if present
+    try {
+      const convEventsRes = await pool.query(`
+        SELECT user_id, raw_text, created_at
+        FROM webhook_events
+        WHERE source LIKE 'arq%' AND raw_text IS NOT NULL
+        ORDER BY id ASC
+        LIMIT 500;
+      `);
+      for (const ev of convEventsRes.rows || []) {
+        const pair = extractArqConversionPair(ev.raw_text);
+        if (pair) {
+          recordArqConversion(ev.user_id, {
+            ...pair,
+            atMs: ev.created_at ? new Date(ev.created_at).getTime() : Date.now()
+          }, null);
+        }
+      }
+    } catch (_) {}
+
+    const rowsRes = await pool.query(`
+      SELECT DISTINCT ON (g.id)
+             g.id, g.user_id, g.monto, g.descripcion, g.moneda_origen, g.monto_origen,
+             g.cotizacion_aplicada, g.billetera_viaje, g.origen, g.fecha,
+             we.raw_text,
+             u.travel_config
+      FROM gastos g
+      LEFT JOIN webhook_events we ON we.gasto_id = g.id AND we.source LIKE 'arq%'
+      LEFT JOIN users u ON u.id = g.user_id
+      WHERE g.origen = 'arq' OR we.id IS NOT NULL
+      ORDER BY g.id ASC, we.id DESC;
+    `);
+
+    const rows = rowsRes.rows || [];
+    summary.checked = rows.length;
+
+    for (const g of rows) {
+      const rawText = String(g.raw_text || '');
+      const currentMonto = parseFloat(g.monto) || 0;
+      const currentMoneda = String(g.moneda_origen || 'ARS').toUpperCase();
+      const fechaMs = g.fecha ? new Date(g.fecha).getTime() : Date.now();
+
+      // 1. Delete rows that are actually income, refunds, or internal conversions
+      if (rawText) {
+        const ign = shouldIgnoreArqText(rawText);
+        if (ign.ignore) {
+          await pool.query('DELETE FROM gastos WHERE id = $1;', [g.id]);
+          summary.deleted += 1;
+          summary.details.push({ id: g.id, user_id: g.user_id, action: 'deleted', reason: ign.reason, descripcion: g.descripcion });
+          continue;
+        }
+      }
+
+      // 2. Re-extract deterministic amounts from original email
+      const det = rawText ? extractArqAmountsDeterministic(rawText, { preferBrl: true }) : null;
+      const matchesUsdRaw = det && det.usdAmount && Math.abs(currentMonto - det.usdAmount) <= Math.max(1, det.usdAmount * 0.03);
+      const isBrokenUsdAsArs = currentMoneda === 'ARS' && (
+        Boolean(det && det.brlAmount && det.brlAmount > 0) ||
+        Boolean(det && det.usdAmount && det.usdAmount > 0) ||
+        Boolean(matchesUsdRaw) ||
+        (currentMonto > 0 && currentMonto < 500 && !(det && det.arsAmount && det.arsAmount > 0))
+      );
+      const isStoredInUsd = currentMoneda === 'USD';
+
+      if (!isBrokenUsdAsArs && !isStoredInUsd) {
+        continue;
+      }
+
+      let monedaOrigen = 'USD';
+      let montoOrigen = null;
+      let montoArs = null;
+      let montoUsd = null;
+
+      if (det && det.brlAmount && det.brlAmount > 0) {
+        monedaOrigen = 'BRL';
+        montoOrigen = det.brlAmount;
+        montoArs = det.arsAmount || null;
+        montoUsd = det.usdAmount || null;
+      } else if (det && det.usdAmount && det.usdAmount > 0) {
+        monedaOrigen = 'USD';
+        montoOrigen = det.usdAmount;
+        montoArs = det.arsAmount || null;
+        montoUsd = det.usdAmount;
+      } else if (isStoredInUsd && Number(g.monto_origen) > 0) {
+        monedaOrigen = 'USD';
+        montoOrigen = Number(g.monto_origen);
+        montoUsd = Number(g.monto_origen);
+        montoArs = currentMonto > 1000 ? currentMonto : null;
+      } else if (currentMonto > 0 && currentMonto < 500) {
+        // Fallback when webhook_events.raw_text is absent: treat raw small number as USD
+        monedaOrigen = 'USD';
+        montoOrigen = currentMonto;
+        montoUsd = currentMonto;
+      } else {
+        continue;
+      }
+
+      const fixed = await resolveArqAmounts({
+        userId: g.user_id,
+        monedaOrigen,
+        montoOrigen,
+        montoArs,
+        montoUsd,
+        fechaMs,
+        preferBrlForUsd: true,
+        pool
+      });
+
+      if (!fixed.montoArs || fixed.montoArs <= 0) continue;
+
+      await pool.query(
+        `UPDATE gastos
+         SET monto = $1,
+             moneda_origen = $2,
+             monto_origen = $3,
+             cotizacion_aplicada = $4,
+             billetera_viaje = $5
+         WHERE id = $6;`,
+        [fixed.montoArs, fixed.monedaOrigen, fixed.montoOrigen, fixed.cotizacionAplicada, fixed.billeteraViaje, g.id]
+      );
+
+      summary.repaired += 1;
+      summary.details.push({
+        id: g.id,
+        user_id: g.user_id,
+        action: 'repaired',
+        descripcion: g.descripcion,
+        from: { monto: currentMonto, moneda_origen: currentMoneda },
+        to: { monto: fixed.montoArs, moneda_origen: fixed.monedaOrigen, monto_origen: fixed.montoOrigen }
+      });
+    }
+
+    if (summary.repaired > 0 || summary.deleted > 0) {
+      console.log(`🔧 [ARQ Repair] Revisados: ${summary.checked} | Reparados: ${summary.repaired} | Borrados: ${summary.deleted}`);
+    } else {
+      console.log(`✅ [ARQ Repair] Revisados: ${summary.checked} | Todo correcto.`);
+    }
+  } catch (err) {
+    console.warn('⚠️ [ARQ Repair] Error ejecutando reparación automática:', err.message);
+  }
+
+  return summary;
+};
+
 module.exports = {
   router,
   setUalaDependencies,
@@ -1789,9 +2107,11 @@ module.exports = {
   parseUalaDateToUtcIso,
   shouldIgnoreArqText,
   extractArqConversionPair,
+  extractArqAmountsDeterministic,
   recordArqConversion,
   recentArqConversions,
   fallbackArqParse,
   findExistingDuplicateGasto,
-  resolveArqAmounts
+  resolveArqAmounts,
+  repairBrokenArqGastos
 };
